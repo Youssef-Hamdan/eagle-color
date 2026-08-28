@@ -190,7 +190,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Paint Visualizer Segmentation", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -481,7 +481,7 @@ def sam_refine_sections(rgb: np.ndarray, section: np.ndarray) -> np.ndarray:
             batch = jobs[start : start + SAM_CROP_BATCH]
             inputs = sam_processor(
                 images=[job["image"] for job in batch],
-                input_boxes=[[[job["box"]]] for job in batch],
+                input_boxes=[[job["box"]] for job in batch],
                 input_points=[[job["points"]] for job in batch],
                 input_labels=[[job["labels"]] for job in batch],
                 return_tensors="pt",
