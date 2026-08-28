@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import gc
 import io
+import os
 from contextlib import asynccontextmanager
 from typing import Any
+
+# Hugging Face Xet often stalls at 0% on large SAM weights. Fall back to HTTP.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 import cv2
 import numpy as np
