@@ -33,14 +33,18 @@ SAM_MODEL_IDS = (
     "facebook/sam2.1-hiera-small",
     "facebook/sam2.1-hiera-tiny",
 )
-MAX_INFERENCE_EDGE = 1024
-SAM_MAX_SECTIONS = 10
+MAX_INFERENCE_EDGE = 1536
+SAM_MAX_SECTIONS = 12
 SAM_MIN_AREA = 800
-SAM_IOU_MIN = 0.18
-SAM_AREA_MIN_RATIO = 0.25
+SAM_IOU_MIN = 0.12
+SAM_PICK_IOU_MIN = 0.08
+SAM_AREA_MIN_RATIO = 0.15
 SAM_CROP_BATCH = 4
+SAM_CROP_MAX_EDGE = 1024
+SAM_CROP_PAD = 0.12
 SAM_BORDER = 41
 SAM_SEED = 31
+SAM_REF_EDGE = 1024
 IGNORE = 255
 CONF_MIN = 0.45
 MARGIN_MIN = 0.10
@@ -182,7 +186,8 @@ async def lifespan(_app: FastAPI):
         f"SegFormer B2 loaded on {device} "
         f"(wall={sorted(wall_ids)}, floor={sorted(floor_ids)}, "
         f"structural={sorted(structural_ids)}, "
-        f"snap={SAM_MODEL_IDS[0]} on demand)"
+        f"snap={SAM_MODEL_IDS[0]} on demand, infer<={MAX_INFERENCE_EDGE}, "
+        f"sam crops from original photo)"
     )
     yield
 
@@ -197,11 +202,11 @@ app.add_middleware(
 )
 
 
-def prepare_image(image: Image.Image) -> tuple[Image.Image, tuple[int, int]]:
+def prepare_image(image: Image.Image) -> tuple[Image.Image, Image.Image]:
     image = ImageOps.exif_transpose(image) or image
     image = image.convert("RGB")
-    original_size = image.size
-    width, height = original_size
+    original = image
+    width, height = original.size
     longest_edge = max(width, height)
     if longest_edge > MAX_INFERENCE_EDGE:
         scale = MAX_INFERENCE_EDGE / longest_edge
@@ -209,7 +214,12 @@ def prepare_image(image: Image.Image) -> tuple[Image.Image, tuple[int, int]]:
             (max(1, round(width * scale)), max(1, round(height * scale))),
             Image.Resampling.LANCZOS,
         )
-    return image, original_size
+    return image, original
+
+
+def _scale_px(base: int, shape: tuple[int, ...], ref: int = SAM_REF_EDGE) -> int:
+    longest = max(int(shape[0]), int(shape[1]))
+    return max(base, int(round(base * longest / ref)))
 
 
 def guided_filter(guide_rgb: np.ndarray, source: np.ndarray, radius: int = 6, eps: float = 1e-4) -> np.ndarray:
@@ -350,12 +360,16 @@ def grabcut_snap(rgb: np.ndarray, section: np.ndarray) -> np.ndarray:
 
 
 def _ranked_section_ids(section: np.ndarray) -> list[int]:
+    min_area = max(
+        SAM_MIN_AREA,
+        int(SAM_MIN_AREA * (section.shape[0] * section.shape[1]) / (SAM_REF_EDGE * SAM_REF_EDGE)),
+    )
     ranked: list[tuple[int, int]] = []
     for section_id in np.unique(section):
         if section_id == 0:
             continue
         area = int((section == section_id).sum())
-        if area >= SAM_MIN_AREA:
+        if area >= min_area:
             ranked.append((area, int(section_id)))
     ranked.sort(reverse=True)
     return [section_id for _, section_id in ranked[:SAM_MAX_SECTIONS]]
@@ -370,7 +384,7 @@ def _eroded_seed(mask: np.ndarray) -> np.ndarray:
     return seed
 
 
-def _crop_bounds(mask: np.ndarray, pad_frac: float = 0.16) -> tuple[int, int, int, int]:
+def _crop_bounds(mask: np.ndarray, pad_frac: float = SAM_CROP_PAD) -> tuple[int, int, int, int]:
     height, width = mask.shape
     ys, xs = np.nonzero(mask)
     box_w = int(xs.max() - xs.min()) + 1
@@ -384,30 +398,69 @@ def _crop_bounds(mask: np.ndarray, pad_frac: float = 0.16) -> tuple[int, int, in
     return x1, y1, x2, y2
 
 
-def _prompt_points(mask: np.ndarray) -> tuple[list[list[int]], list[int]]:
+def _mask_box(mask: np.ndarray, pad: int = 4) -> list[float]:
+    height, width = mask.shape
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return [0.0, 0.0, float(max(width - 1, 0)), float(max(height - 1, 0))]
+    return [
+        float(max(0, int(xs.min()) - pad)),
+        float(max(0, int(ys.min()) - pad)),
+        float(min(width - 1, int(xs.max()) + pad)),
+        float(min(height - 1, int(ys.max()) + pad)),
+    ]
+
+
+def _prompt_points(mask: np.ndarray) -> tuple[list[list[float]], list[int]]:
     seed = _eroded_seed(mask)
     sy, sx = np.nonzero(seed)
-    points: list[list[int]] = []
+    points: list[list[float]] = []
     labels: list[int] = []
     if len(sx) == 0:
-        return [[0, 0]], [1]
+        return [[0.0, 0.0]], [1]
 
     order = np.argsort(sy.astype(np.int64) * mask.shape[1] + sx)
-    picks = np.linspace(0, len(order) - 1, num=min(3, len(order)), dtype=int)
+    picks = np.linspace(0, len(order) - 1, num=min(5, len(order)), dtype=int)
     for pick in picks:
         index = int(order[pick])
-        points.append([int(sx[index]), int(sy[index])])
+        points.append([float(sx[index]), float(sy[index])])
         labels.append(1)
 
-    ring = cv2.dilate(mask.astype(np.uint8), np.ones((17, 17), np.uint8))
+    ring_k = _scale_px(17, mask.shape)
+    ring = cv2.dilate(mask.astype(np.uint8), np.ones((ring_k, ring_k), np.uint8))
     ring = (ring > 0) & (mask == 0)
     ny, nx = np.nonzero(ring)
     if len(nx) > 0:
-        neg_picks = np.linspace(0, len(nx) - 1, num=min(4, len(nx)), dtype=int)
+        neg_picks = np.linspace(0, len(nx) - 1, num=min(8, len(nx)), dtype=int)
         for pick in neg_picks:
-            points.append([int(nx[int(pick)]), int(ny[int(pick)])])
+            points.append([float(nx[int(pick)]), float(ny[int(pick)])])
             labels.append(0)
     return points, labels
+
+
+def _fit_sam_crop(
+    crop_rgb: np.ndarray,
+    crop_mask: np.ndarray,
+    box: list[float],
+    points: list[list[float]],
+) -> tuple[np.ndarray, np.ndarray, list[float], list[list[float]], tuple[int, int]]:
+    crop_h, crop_w = crop_mask.shape[:2]
+    longest = max(crop_h, crop_w)
+    if longest <= SAM_CROP_MAX_EDGE:
+        return crop_rgb, crop_mask, box, points, (crop_w, crop_h)
+
+    scale = SAM_CROP_MAX_EDGE / longest
+    new_w = max(1, round(crop_w * scale))
+    new_h = max(1, round(crop_h * scale))
+    rgb_small = cv2.resize(crop_rgb, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    mask_small = cv2.resize(
+        crop_mask.astype(np.uint8),
+        (new_w, new_h),
+        interpolation=cv2.INTER_NEAREST,
+    )
+    box_small = [coord * scale for coord in box]
+    points_small = [[x * scale, y * scale] for x, y in points]
+    return rgb_small, mask_small, box_small, points_small, (crop_w, crop_h)
 
 
 def _pick_detailed_mask(candidates: np.ndarray, original: np.ndarray, edges: np.ndarray) -> np.ndarray:
@@ -422,12 +475,12 @@ def _pick_detailed_mask(candidates: np.ndarray, original: np.ndarray, edges: np.
         if union == 0:
             continue
         iou = inter / union
-        if iou < SAM_IOU_MIN:
+        if iou < SAM_PICK_IOU_MIN:
             continue
         pred_u8 = pred.astype(np.uint8)
         boundary = (cv2.dilate(pred_u8, kernel) > 0) & (cv2.erode(pred_u8, kernel) == 0)
         align = float(np.logical_and(boundary, edges > 0).sum()) / max(int(boundary.sum()), 1)
-        score = 0.5 * iou + 0.5 * align
+        score = 0.35 * iou + 0.65 * align
         if score > best_score:
             best_score = score
             best = pred
@@ -442,7 +495,7 @@ def _tensors_to_device(batch: dict[str, Any], target: torch.device) -> dict[str,
 
 
 def sam_refine_sections(rgb: np.ndarray, section: np.ndarray) -> np.ndarray:
-    """Snap each section on a tight crop so SAM sees trim and frames at higher detail."""
+    """Snap each section on a native-res crop so SAM sees trim at encoder resolution."""
     if sam_model is None or sam_processor is None or device is None:
         return section
     if section.max() == 0:
@@ -458,22 +511,32 @@ def sam_refine_sections(rgb: np.ndarray, section: np.ndarray) -> np.ndarray:
         x1, y1, x2, y2 = _crop_bounds(original)
         crop_rgb = rgb[y1 : y2 + 1, x1 : x2 + 1]
         crop_mask = original[y1 : y2 + 1, x1 : x2 + 1]
-        crop_h, crop_w = crop_mask.shape
+        if crop_rgb.size == 0 or crop_mask.size == 0:
+            continue
+        box = _mask_box(crop_mask, pad=_scale_px(4, crop_mask.shape))
         points, point_labels = _prompt_points(crop_mask)
+        sam_rgb, sam_mask, sam_box, sam_points, native_size = _fit_sam_crop(
+            crop_rgb, crop_mask, box, points
+        )
+        sam_gray = cv2.cvtColor(sam_rgb, cv2.COLOR_RGB2GRAY)
+        sam_edges = cv2.Canny(cv2.bilateralFilter(sam_gray, 7, 50, 50), 40, 120)
         jobs.append(
             {
                 "section_id": section_id,
                 "origin": (x1, y1),
-                "image": Image.fromarray(crop_rgb),
+                "native_size": native_size,
+                "image": Image.fromarray(sam_rgb),
                 "crop_mask": crop_mask.astype(bool),
-                "box": [2.0, 2.0, float(crop_w - 3), float(crop_h - 3)],
-                "points": points,
+                "sam_mask": sam_mask.astype(bool),
+                "sam_edges": sam_edges,
+                "box": sam_box,
+                "points": sam_points,
                 "labels": point_labels,
             }
         )
 
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    edges = cv2.Canny(cv2.bilateralFilter(gray, 7, 50, 50), 40, 120)
+    if not jobs:
+        return section
 
     pred_by_id: dict[int, np.ndarray] = {}
     try:
@@ -499,27 +562,51 @@ def sam_refine_sections(rgb: np.ndarray, section: np.ndarray) -> np.ndarray:
                 candidates = masks[0].numpy()
                 if candidates.ndim == 2:
                     candidates = candidates[None, ...]
+                cand_h, cand_w = candidates.shape[-2:]
+                sam_mask = job["sam_mask"]
+                sam_edges = job["sam_edges"]
+                if sam_mask.shape != (cand_h, cand_w):
+                    sam_mask = cv2.resize(
+                        sam_mask.astype(np.uint8),
+                        (cand_w, cand_h),
+                        interpolation=cv2.INTER_NEAREST,
+                    ).astype(bool)
+                    sam_edges = cv2.resize(
+                        sam_edges,
+                        (cand_w, cand_h),
+                        interpolation=cv2.INTER_NEAREST,
+                    )
+                chosen = _pick_detailed_mask(candidates, sam_mask, sam_edges)
+                native_w, native_h = job["native_size"]
+                chosen_u8 = (chosen.astype(np.uint8)) * 255
+                if chosen_u8.shape[0] != native_h or chosen_u8.shape[1] != native_w:
+                    chosen_u8 = cv2.resize(
+                        chosen_u8,
+                        (native_w, native_h),
+                        interpolation=cv2.INTER_LINEAR,
+                    )
+                chosen_bool = chosen_u8 > 127
                 x1, y1 = job["origin"]
-                crop_h, crop_w = job["crop_mask"].shape
-                crop_edges = edges[y1 : y1 + crop_h, x1 : x1 + crop_w]
-                chosen = _pick_detailed_mask(candidates, job["crop_mask"], crop_edges)
                 full = np.zeros(section.shape, dtype=bool)
-                full[y1 : y1 + crop_h, x1 : x1 + crop_w] = chosen[:crop_h, :crop_w]
+                full[y1 : y1 + native_h, x1 : x1 + native_w] = chosen_bool[:native_h, :native_w]
                 pred_by_id[int(job["section_id"])] = full
     except Exception as exc:
-        print(f"SAM refine failed ({exc}); falling back to GrabCut.")
-        return grabcut_snap(rgb, section)
+        print(f"SAM refine failed ({exc}); keeping SegFormer sections.")
+        return section
 
-    if len(pred_by_id) != len(ids):
-        print("SAM returned unexpected mask count; falling back to GrabCut.")
-        return grabcut_snap(rgb, section)
+    if len(pred_by_id) != len(jobs):
+        print("SAM returned unexpected mask count; keeping SegFormer sections.")
+        return section
 
     out = section.copy()
     claimed = np.zeros(section.shape, dtype=bool)
-    expand = np.ones((SAM_BORDER, SAM_BORDER), np.uint8)
+    border = _scale_px(SAM_BORDER, section.shape)
+    expand = np.ones((border, border), np.uint8)
     seeds: dict[int, np.ndarray] = {}
 
     for section_id in ids:
+        if section_id not in pred_by_id:
+            continue
         original = section == section_id
         seed_bool = _eroded_seed(original.astype(np.uint8)).astype(bool)
         seeds[section_id] = seed_bool
@@ -536,8 +623,8 @@ def sam_refine_sections(rgb: np.ndarray, section: np.ndarray) -> np.ndarray:
             claimed |= seed_bool
             continue
 
-        border = original & ~seed_bool
-        out[border & ~pred] = 0
+        edge_band = original & ~seed_bool
+        out[edge_band & ~pred] = 0
         write = growth & ((out == 0) | (out == section_id))
         out[write] = section_id
         out[seed_bool] = section_id
@@ -653,11 +740,6 @@ def build_section_map(rgb: np.ndarray, pred: np.ndarray) -> np.ndarray:
         section[assigned] = local[assigned]
 
     section = merge_tiny_sections(section, min_area)
-    if sam_model is not None:
-        section = sam_refine_sections(rgb, section)
-    else:
-        section = grabcut_snap(rgb, section)
-    section = merge_tiny_sections(section, min_area)
     return relabel_sections(section)
 
 
@@ -707,7 +789,7 @@ async def segment(file: UploadFile = File(...)) -> Response:
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Could not read the image file.") from exc
 
-    inference_image, original_size = prepare_image(image)
+    inference_image, original_image = prepare_image(image)
     inputs = processor(images=inference_image, return_tensors="pt")
     inputs = {key: value.to(device) for key, value in inputs.items()}
 
@@ -722,12 +804,29 @@ async def segment(file: UploadFile = File(...)) -> Response:
 
     guide = np.array(inference_image, dtype=np.uint8)
     pred = refine_prediction(guide, probs)
-    ensure_sam()
     section = build_section_map(guide, pred)
 
+    original_rgb = np.array(original_image, dtype=np.uint8)
+    orig_w, orig_h = original_image.size
+    if section.shape[1] != orig_w or section.shape[0] != orig_h:
+        section = cv2.resize(section, (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
+
+    ensure_sam()
+    if sam_model is not None:
+        section = sam_refine_sections(original_rgb, section)
+    else:
+        infer_w, infer_h = inference_image.size
+        small = cv2.resize(section, (infer_w, infer_h), interpolation=cv2.INTER_NEAREST)
+        small = grabcut_snap(guide, small)
+        section = cv2.resize(small, (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
+
+    min_area = max(120, int(orig_h * orig_w * 0.0004))
+    section = merge_tiny_sections(section, min_area)
+    section = relabel_sections(section)
+
     section_image = Image.fromarray(section, mode="L")
-    if section_image.size != original_size:
-        section_image = section_image.resize(original_size, Image.Resampling.NEAREST)
+    if section_image.size != original_image.size:
+        section_image = section_image.resize(original_image.size, Image.Resampling.NEAREST)
 
     buffer = io.BytesIO()
     section_image.save(buffer, format="PNG")
