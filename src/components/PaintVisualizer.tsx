@@ -9,11 +9,10 @@ const MAX_BRUSH = 96;
 const DEFAULT_BRUSH = 32;
 const MAX_CANVAS_EDGE = 4096;
 const SEGMENT_URL = "http://localhost:8000/segment";
-const BRUSH_DRAG_THRESHOLD_PX = 6;
 const SPECKLE_PIXELS = 48;
 
 type BlendMode = "multiply" | "color";
-type Tool = "paint" | "erase";
+type Tool = "fill" | "paint" | "erase";
 type Point = { x: number; y: number };
 
 function getCanvasPoint(
@@ -245,7 +244,7 @@ export default function PaintVisualizer() {
   const [color, setColor] = useState(DEFAULT_COLOR);
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH);
   const [blendMode, setBlendMode] = useState<BlendMode>("multiply");
-  const [tool, setTool] = useState<Tool>("paint");
+  const [tool, setTool] = useState<Tool>("fill");
   const [error, setError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [sectionCount, setSectionCount] = useState(0);
@@ -284,7 +283,7 @@ export default function PaintVisualizer() {
 
     const regionId = hoveredRegionRef.current;
     const regionIds = regionIdsRef.current;
-    if (regionId < 0 || !regionIds) return;
+    if (regionId < 0 || !regionIds || tool !== "fill") return;
 
     const stroke = Math.max(1, Math.round(displayScale(canvas)));
     const cacheKey = `${regionId}:${stroke}:${tool}:${color}`;
@@ -295,7 +294,7 @@ export default function PaintVisualizer() {
         canvas.width,
         canvas.height,
         regionId,
-        tool === "erase" ? { r: 71, g: 85, b: 105 } : hexToRgb(color),
+        hexToRgb(color),
         stroke,
       );
       outlineCacheRef.current.set(cacheKey, highlight);
@@ -303,12 +302,16 @@ export default function PaintVisualizer() {
     ctx.drawImage(highlight, 0, 0);
   }, [blendMode, color, tool]);
 
-  const moveBrushCursor = useCallback((x: number, y: number) => {
-    const el = brushCursorRef.current;
-    if (!el) return;
-    el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
-    el.style.opacity = "1";
-  }, []);
+  const moveBrushCursor = useCallback(
+    (x: number, y: number) => {
+      if (tool === "fill") return;
+      const el = brushCursorRef.current;
+      if (!el) return;
+      el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+      el.style.opacity = "1";
+    },
+    [tool],
+  );
 
   const hideBrushCursor = useCallback(() => {
     const el = brushCursorRef.current;
@@ -378,31 +381,6 @@ export default function PaintVisualizer() {
       compositeView();
     },
     [color, compositeView, getPaintLayer],
-  );
-
-  const eraseRegion = useCallback(
-    (regionId: number) => {
-      const canvas = canvasRef.current;
-      const regionIds = regionIdsRef.current;
-      if (!canvas || !regionIds || regionId < 0) return;
-
-      const mask = buildRegionMask(
-        regionIds,
-        canvas.width,
-        canvas.height,
-        regionId,
-      );
-      const paintCtx = getPaintLayer(canvas.width, canvas.height).getContext(
-        "2d",
-      );
-      if (!paintCtx) return;
-
-      paintCtx.globalCompositeOperation = "destination-out";
-      paintCtx.drawImage(mask, 0, 0);
-      paintCtx.globalCompositeOperation = "source-over";
-      compositeView();
-    },
-    [compositeView, getPaintLayer],
   );
 
   const imageToBlob = (image: HTMLImageElement) =>
@@ -595,7 +573,7 @@ export default function PaintVisualizer() {
     const rect = canvas.getBoundingClientRect();
     moveBrushCursor(event.clientX - rect.left, event.clientY - rect.top);
 
-    if (!regionIdsRef.current) {
+    if (!regionIdsRef.current && tool !== "fill") {
       strokeOnLayer(canvas, point, point);
     }
   };
@@ -608,7 +586,7 @@ export default function PaintVisualizer() {
     const rect = canvas.getBoundingClientRect();
     moveBrushCursor(event.clientX - rect.left, event.clientY - rect.top);
     const regionIds = regionIdsRef.current;
-    if (regionIds) {
+    if (tool === "fill" && regionIds) {
       setHoveredRegion(
         regionAt(
           point,
@@ -619,9 +597,11 @@ export default function PaintVisualizer() {
           regionSizesRef.current ?? undefined,
         ),
       );
+    } else if (hoveredRegionRef.current >= 0) {
+      setHoveredRegion(-1);
     }
 
-    if (!drawingRef.current) return;
+    if (!drawingRef.current || tool === "fill") return;
 
     const start = pointerStartRef.current;
     const lastPoint = lastPointRef.current;
@@ -629,11 +609,7 @@ export default function PaintVisualizer() {
 
     event.preventDefault();
 
-    if (regionIds && !didDragRef.current) {
-      const threshold = BRUSH_DRAG_THRESHOLD_PX * displayScale(canvas);
-      if (Math.hypot(point.x - start.x, point.y - start.y) < threshold) {
-        return;
-      }
+    if (!didDragRef.current) {
       didDragRef.current = true;
       strokeOnLayer(canvas, start, point);
       lastPointRef.current = point;
@@ -672,21 +648,21 @@ export default function PaintVisualizer() {
     }
 
     if (!didDrag && start && canvas) {
-      const regionId = regionIds
-        ? regionAt(
-            start,
-            canvas.width,
-            canvas.height,
-            regionIds,
-            8 * displayScale(canvas),
-            regionSizesRef.current ?? undefined,
-          )
-        : -1;
-      if (tool === "erase") {
-        if (regionId >= 0) eraseRegion(regionId);
-        else strokeOnLayer(canvas, start, start);
-      } else if (regionId >= 0) {
-        fillRegion(regionId);
+      if (tool === "fill") {
+        fillRegion(
+          regionIds
+            ? regionAt(
+                start,
+                canvas.width,
+                canvas.height,
+                regionIds,
+                8 * displayScale(canvas),
+                regionSizesRef.current ?? undefined,
+              )
+            : -1,
+        );
+      } else {
+        strokeOnLayer(canvas, start, start);
       }
     }
   };
@@ -747,6 +723,10 @@ export default function PaintVisualizer() {
   }, [blendMode, compositeView, hasImage]);
 
   useEffect(() => {
+    if (tool === "fill") hideBrushCursor();
+  }, [hideBrushCursor, tool]);
+
+  useEffect(() => {
     return () => {
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
@@ -765,8 +745,8 @@ export default function PaintVisualizer() {
         </h1>
         <p className="max-w-2xl text-sm leading-6 text-slate-600 sm:text-base">
           Upload a room photo. Walls and floors are detected automatically.
-          Hover a section for a black outline, then click to paint it. Drag to
-          brush by hand, or switch to Erase to remove paint.
+          Hover a wall or floor and use Fill to paint the whole section, Paint
+          to brush by hand, or Erase to remove paint.
         </p>
       </header>
 
@@ -807,6 +787,7 @@ export default function PaintVisualizer() {
                 <span className="text-sm font-medium text-slate-700">Tool</span>
                 {(
                   [
+                    ["fill", "Fill"],
                     ["paint", "Paint"],
                     ["erase", "Erase"],
                   ] as const
@@ -858,10 +839,7 @@ export default function PaintVisualizer() {
                       key={swatch}
                       type="button"
                       aria-label={`Select ${swatch}`}
-                      onClick={() => {
-                        setColor(swatch);
-                        setTool("paint");
-                      }}
+                      onClick={() => setColor(swatch)}
                       className="h-9 w-9 rounded-full border border-black/10 transition"
                       style={{
                         backgroundColor: swatch,
@@ -877,10 +855,7 @@ export default function PaintVisualizer() {
                   <input
                     type="color"
                     value={color}
-                    onChange={(event) => {
-                      setColor(event.target.value);
-                      setTool("paint");
-                    }}
+                    onChange={(event) => setColor(event.target.value)}
                     className="h-9 w-10 cursor-pointer rounded-md border border-slate-200 bg-white p-0.5"
                     aria-label="Choose a custom paint color"
                   />
@@ -888,20 +863,22 @@ export default function PaintVisualizer() {
               </div>
             </div>
 
-            <label className="flex min-w-60 flex-1 items-center gap-3 md:max-w-sm">
-              <span className="shrink-0 text-sm font-medium text-slate-700">
-                {tool === "erase" ? "Eraser" : "Brush"} {brushSize}px
-              </span>
-              <input
-                type="range"
-                min={MIN_BRUSH}
-                max={MAX_BRUSH}
-                value={brushSize}
-                onChange={(event) => setBrushSize(Number(event.target.value))}
-                className="h-2 w-full cursor-pointer accent-[#00AAE2]"
-                aria-label={tool === "erase" ? "Eraser size" : "Brush size"}
-              />
-            </label>
+            {tool === "fill" ? null : (
+              <label className="flex min-w-60 flex-1 items-center gap-3 md:max-w-sm">
+                <span className="shrink-0 text-sm font-medium text-slate-700">
+                  {tool === "erase" ? "Eraser" : "Brush"} {brushSize}px
+                </span>
+                <input
+                  type="range"
+                  min={MIN_BRUSH}
+                  max={MAX_BRUSH}
+                  value={brushSize}
+                  onChange={(event) => setBrushSize(Number(event.target.value))}
+                  className="h-2 w-full cursor-pointer accent-[#00AAE2]"
+                  aria-label={tool === "erase" ? "Eraser size" : "Brush size"}
+                />
+              </label>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-3">
@@ -964,7 +941,9 @@ export default function PaintVisualizer() {
               onPointerUp={stopDrawing}
               onPointerCancel={stopDrawing}
               onPointerLeave={handlePointerLeave}
-              className="block max-h-[70vh] w-auto max-w-full cursor-none touch-none bg-white"
+              className={`block max-h-[70vh] w-auto max-w-full touch-none bg-white ${
+                tool === "fill" ? "cursor-pointer" : "cursor-none"
+              }`}
               style={{ height: "auto" }}
               aria-label="Paint visualizer canvas"
             />
@@ -989,8 +968,7 @@ export default function PaintVisualizer() {
                   Upload a room photo to start painting
                 </p>
                 <p className="mt-1 text-sm text-slate-500">
-                  Sections are detected automatically. Hover to outline, click
-                  to paint.
+                  Hover to outline a wall or floor, then Fill, Paint, or Erase.
                 </p>
               </div>
             </div>
