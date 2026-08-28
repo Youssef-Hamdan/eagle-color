@@ -704,9 +704,9 @@ export default function PaintVisualizer() {
           Paint Visualizer
         </h1>
         <p className="max-w-2xl text-sm leading-6 text-slate-600 sm:text-base">
-          Upload a room photo and sections are detected automatically. Hover a
-          section for a black outline, then click to paint it. Drag to brush
-          by hand.
+          Upload a room photo. Walls and floors are detected automatically.
+          Hover a section for a black outline, then click to paint it. Drag to
+          brush by hand.
         </p>
       </header>
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import io
 from contextlib import asynccontextmanager
 from typing import Any
@@ -23,6 +24,7 @@ from transformers import (
 
 MODEL_ID = "nvidia/segformer-b2-finetuned-ade-512-512"
 SAM_MODEL_IDS = (
+    "facebook/sam2.1-hiera-large",
     "facebook/sam2.1-hiera-base-plus",
     "facebook/sam2.1-hiera-small",
     "facebook/sam2.1-hiera-tiny",
@@ -40,6 +42,7 @@ CONF_MIN = 0.45
 MARGIN_MIN = 0.10
 STRUCTURAL_NAMES = {"wall", "floor", "ceiling", "flooring"}
 WALL_NAMES = {"wall"}
+FLOOR_NAMES = {"floor", "flooring"}
 CUTOUT_NAMES = {
     "windowpane",
     "painting",
@@ -62,9 +65,12 @@ processor: SegformerImageProcessor | None = None
 model: SegformerForSemanticSegmentation | None = None
 sam_processor: Sam2Processor | None = None
 sam_model: Sam2Model | None = None
+sam_loaded_id: str | None = None
 device: torch.device | None = None
 structural_ids: set[int] = set()
 wall_ids: set[int] = set()
+floor_ids: set[int] = set()
+paintable_ids: set[int] = set()
 cutout_ids: set[int] = set()
 
 
@@ -83,27 +89,77 @@ def class_ids_named(id2label: dict[Any, str], names: set[str]) -> set[int]:
     return ids
 
 
+def empty_accelerator() -> None:
+    gc.collect()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+
+def unload_segformer() -> None:
+    global model
+    if model is None:
+        return
+    del model
+    model = None
+    empty_accelerator()
+
+
+def unload_sam() -> None:
+    global sam_model, sam_loaded_id
+    if sam_model is None:
+        return
+    del sam_model
+    sam_model = None
+    sam_loaded_id = None
+    empty_accelerator()
+
+
+def ensure_segformer() -> None:
+    global model
+    if model is not None or processor is None or device is None:
+        return
+    unload_sam()
+    loaded = SegformerForSemanticSegmentation.from_pretrained(MODEL_ID)
+    loaded.to(device)
+    loaded.eval()
+    model = loaded
+
+
 def load_sam(target: torch.device) -> str | None:
-    global sam_processor, sam_model
+    global sam_processor, sam_model, sam_loaded_id
     for model_id in SAM_MODEL_IDS:
         try:
-            loaded_processor = Sam2Processor.from_pretrained(model_id)
+            if sam_processor is None or sam_loaded_id != model_id:
+                sam_processor = Sam2Processor.from_pretrained(model_id)
             loaded_model = Sam2Model.from_pretrained(model_id, torch_dtype=torch.float32)
             loaded_model.to(target)
             loaded_model.eval()
-            sam_processor = loaded_processor
             sam_model = loaded_model
+            sam_loaded_id = model_id
             return model_id
         except Exception as exc:
-            sam_processor = None
             sam_model = None
+            sam_loaded_id = None
             print(f"Could not load {model_id}: {exc}")
+            empty_accelerator()
     return None
+
+
+def ensure_sam() -> str | None:
+    if sam_model is not None:
+        return sam_loaded_id
+    if device is None:
+        return None
+    unload_segformer()
+    loaded = load_sam(device)
+    if loaded:
+        print(f"SAM loaded on demand: {loaded}")
+    return loaded
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global processor, model, device, structural_ids, wall_ids, cutout_ids
+    global processor, model, device, structural_ids, wall_ids, floor_ids, paintable_ids, cutout_ids
 
     device = resolve_device()
     processor = SegformerImageProcessor.from_pretrained(MODEL_ID)
@@ -112,15 +168,17 @@ async def lifespan(_app: FastAPI):
     model.eval()
     structural_ids = class_ids_named(model.config.id2label, STRUCTURAL_NAMES)
     wall_ids = class_ids_named(model.config.id2label, WALL_NAMES) or {0}
+    floor_ids = class_ids_named(model.config.id2label, FLOOR_NAMES) or {3}
+    paintable_ids = wall_ids | floor_ids
     cutout_ids = class_ids_named(model.config.id2label, CUTOUT_NAMES)
     if not structural_ids:
-        structural_ids = wall_ids | {3, 5}
+        structural_ids = paintable_ids | {5}
 
-    sam_id = load_sam(device)
-    snap = sam_id or "grabcut"
     print(
         f"SegFormer B2 loaded on {device} "
-        f"(wall={sorted(wall_ids)}, structural={sorted(structural_ids)}, snap={snap})"
+        f"(wall={sorted(wall_ids)}, floor={sorted(floor_ids)}, "
+        f"structural={sorted(structural_ids)}, "
+        f"snap={SAM_MODEL_IDS[0]} on demand)"
     )
     yield
 
@@ -566,7 +624,7 @@ def build_section_map(rgb: np.ndarray, pred: np.ndarray) -> np.ndarray:
     next_id = 1
 
     for class_id in np.unique(pred):
-        if class_id == IGNORE:
+        if class_id == IGNORE or class_id not in paintable_ids:
             continue
 
         original = (pred == class_id).astype(np.uint8)
@@ -632,6 +690,7 @@ def refine_prediction(rgb: np.ndarray, probs: torch.Tensor) -> np.ndarray:
 
 @app.post("/segment")
 async def segment(file: UploadFile = File(...)) -> Response:
+    ensure_segformer()
     if processor is None or model is None or device is None:
         raise HTTPException(status_code=503, detail="Model is still loading.")
 
@@ -659,6 +718,7 @@ async def segment(file: UploadFile = File(...)) -> Response:
 
     guide = np.array(inference_image, dtype=np.uint8)
     pred = refine_prediction(guide, probs)
+    ensure_sam()
     section = build_section_map(guide, pred)
 
     section_image = Image.fromarray(section, mode="L")
