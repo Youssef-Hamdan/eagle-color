@@ -30,8 +30,11 @@ SAM_MODEL_IDS = (
 MAX_INFERENCE_EDGE = 1024
 SAM_MAX_SECTIONS = 10
 SAM_MIN_AREA = 800
-SAM_IOU_MIN = 0.28
-SAM_AREA_MIN_RATIO = 0.35
+SAM_IOU_MIN = 0.18
+SAM_AREA_MIN_RATIO = 0.25
+SAM_CROP_BATCH = 4
+SAM_BORDER = 41
+SAM_SEED = 31
 IGNORE = 255
 CONF_MIN = 0.45
 MARGIN_MIN = 0.10
@@ -284,8 +287,7 @@ def grabcut_snap(rgb: np.ndarray, section: np.ndarray) -> np.ndarray:
     return out
 
 
-def _section_sam_prompts(section: np.ndarray) -> tuple[list[int], list[list[float]], list[list[list[int]]]]:
-    height, width = section.shape
+def _ranked_section_ids(section: np.ndarray) -> list[int]:
     ranked: list[tuple[int, int]] = []
     for section_id in np.unique(section):
         if section_id == 0:
@@ -294,26 +296,80 @@ def _section_sam_prompts(section: np.ndarray) -> tuple[list[int], list[list[floa
         if area >= SAM_MIN_AREA:
             ranked.append((area, int(section_id)))
     ranked.sort(reverse=True)
+    return [section_id for _, section_id in ranked[:SAM_MAX_SECTIONS]]
 
-    ids: list[int] = []
-    boxes: list[list[float]] = []
-    points: list[list[list[int]]] = []
-    kernel = np.ones((15, 15), np.uint8)
-    for _, section_id in ranked[:SAM_MAX_SECTIONS]:
-        mask = (section == section_id).astype(np.uint8)
-        ys, xs = np.nonzero(mask)
-        x1 = max(0, int(xs.min()) - 4)
-        y1 = max(0, int(ys.min()) - 4)
-        x2 = min(width - 1, int(xs.max()) + 4)
-        y2 = min(height - 1, int(ys.max()) + 4)
-        seed = cv2.erode(mask, kernel)
-        if int(seed.sum()) < 20:
-            seed = mask
-        seed_y, seed_x = np.nonzero(seed)
-        ids.append(section_id)
-        boxes.append([x1, y1, x2, y2])
-        points.append([[int(np.median(seed_x)), int(np.median(seed_y))]])
-    return ids, boxes, points
+
+def _eroded_seed(mask: np.ndarray) -> np.ndarray:
+    seed = cv2.erode(mask.astype(np.uint8), np.ones((SAM_SEED, SAM_SEED), np.uint8))
+    if int(seed.sum()) < 20:
+        seed = cv2.erode(mask.astype(np.uint8), np.ones((9, 9), np.uint8))
+    if int(seed.sum()) < 20:
+        seed = mask.astype(np.uint8)
+    return seed
+
+
+def _crop_bounds(mask: np.ndarray, pad_frac: float = 0.16) -> tuple[int, int, int, int]:
+    height, width = mask.shape
+    ys, xs = np.nonzero(mask)
+    box_w = int(xs.max() - xs.min()) + 1
+    box_h = int(ys.max() - ys.min()) + 1
+    pad_x = max(12, int(box_w * pad_frac))
+    pad_y = max(12, int(box_h * pad_frac))
+    x1 = max(0, int(xs.min()) - pad_x)
+    y1 = max(0, int(ys.min()) - pad_y)
+    x2 = min(width - 1, int(xs.max()) + pad_x)
+    y2 = min(height - 1, int(ys.max()) + pad_y)
+    return x1, y1, x2, y2
+
+
+def _prompt_points(mask: np.ndarray) -> tuple[list[list[int]], list[int]]:
+    seed = _eroded_seed(mask)
+    sy, sx = np.nonzero(seed)
+    points: list[list[int]] = []
+    labels: list[int] = []
+    if len(sx) == 0:
+        return [[0, 0]], [1]
+
+    order = np.argsort(sy.astype(np.int64) * mask.shape[1] + sx)
+    picks = np.linspace(0, len(order) - 1, num=min(3, len(order)), dtype=int)
+    for pick in picks:
+        index = int(order[pick])
+        points.append([int(sx[index]), int(sy[index])])
+        labels.append(1)
+
+    ring = cv2.dilate(mask.astype(np.uint8), np.ones((17, 17), np.uint8))
+    ring = (ring > 0) & (mask == 0)
+    ny, nx = np.nonzero(ring)
+    if len(nx) > 0:
+        neg_picks = np.linspace(0, len(nx) - 1, num=min(4, len(nx)), dtype=int)
+        for pick in neg_picks:
+            points.append([int(nx[int(pick)]), int(ny[int(pick)])])
+            labels.append(0)
+    return points, labels
+
+
+def _pick_detailed_mask(candidates: np.ndarray, original: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Choose the SAM candidate that both overlaps the blob and sits on photo edges."""
+    best = candidates[0] > 0.5
+    best_score = -1.0
+    kernel = np.ones((3, 3), np.uint8)
+    for index in range(candidates.shape[0]):
+        pred = candidates[index] > 0.5
+        inter = int(np.logical_and(pred, original).sum())
+        union = int(np.logical_or(pred, original).sum())
+        if union == 0:
+            continue
+        iou = inter / union
+        if iou < SAM_IOU_MIN:
+            continue
+        pred_u8 = pred.astype(np.uint8)
+        boundary = (cv2.dilate(pred_u8, kernel) > 0) & (cv2.erode(pred_u8, kernel) == 0)
+        align = float(np.logical_and(boundary, edges > 0).sum()) / max(int(boundary.sum()), 1)
+        score = 0.5 * iou + 0.5 * align
+        if score > best_score:
+            best_score = score
+            best = pred
+    return best
 
 
 def _tensors_to_device(batch: dict[str, Any], target: torch.device) -> dict[str, Any]:
@@ -324,60 +380,109 @@ def _tensors_to_device(batch: dict[str, Any], target: torch.device) -> dict[str,
 
 
 def sam_refine_sections(rgb: np.ndarray, section: np.ndarray) -> np.ndarray:
-    """Replace coarse section blobs with SAM 2.1 masks that follow photo edges."""
+    """Snap each section on a tight crop so SAM sees trim and frames at higher detail."""
     if sam_model is None or sam_processor is None or device is None:
         return section
     if section.max() == 0:
         return section
 
-    ids, boxes, points = _section_sam_prompts(section)
+    ids = _ranked_section_ids(section)
     if not ids:
         return section
 
-    labels = [[1] for _ in ids]
-    image = Image.fromarray(rgb)
-    try:
-        inputs = sam_processor(
-            images=image,
-            input_boxes=[boxes],
-            input_points=[points],
-            input_labels=[labels],
-            return_tensors="pt",
+    jobs: list[dict[str, Any]] = []
+    for section_id in ids:
+        original = (section == section_id).astype(np.uint8)
+        x1, y1, x2, y2 = _crop_bounds(original)
+        crop_rgb = rgb[y1 : y2 + 1, x1 : x2 + 1]
+        crop_mask = original[y1 : y2 + 1, x1 : x2 + 1]
+        crop_h, crop_w = crop_mask.shape
+        points, point_labels = _prompt_points(crop_mask)
+        jobs.append(
+            {
+                "section_id": section_id,
+                "origin": (x1, y1),
+                "image": Image.fromarray(crop_rgb),
+                "crop_mask": crop_mask.astype(bool),
+                "box": [2.0, 2.0, float(crop_w - 3), float(crop_h - 3)],
+                "points": points,
+                "labels": point_labels,
+            }
         )
-        inputs = _tensors_to_device(dict(inputs), device)
-        with torch.inference_mode():
-            outputs = sam_model(**inputs, multimask_output=False)
-        masks = sam_processor.post_process_masks(
-            outputs.pred_masks.cpu(),
-            inputs["original_sizes"],
-            binarize=True,
-            apply_non_overlapping_constraints=True,
-        )[0]
+
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    edges = cv2.Canny(cv2.bilateralFilter(gray, 7, 50, 50), 40, 120)
+
+    pred_by_id: dict[int, np.ndarray] = {}
+    try:
+        for start in range(0, len(jobs), SAM_CROP_BATCH):
+            batch = jobs[start : start + SAM_CROP_BATCH]
+            inputs = sam_processor(
+                images=[job["image"] for job in batch],
+                input_boxes=[[[job["box"]]] for job in batch],
+                input_points=[[job["points"]] for job in batch],
+                input_labels=[[job["labels"]] for job in batch],
+                return_tensors="pt",
+            )
+            inputs = _tensors_to_device(dict(inputs), device)
+            with torch.inference_mode():
+                outputs = sam_model(**inputs, multimask_output=True)
+            processed = sam_processor.post_process_masks(
+                outputs.pred_masks.cpu(),
+                inputs["original_sizes"],
+                binarize=True,
+                apply_non_overlapping_constraints=False,
+            )
+            for job, masks in zip(batch, processed, strict=True):
+                candidates = masks[0].numpy()
+                if candidates.ndim == 2:
+                    candidates = candidates[None, ...]
+                x1, y1 = job["origin"]
+                crop_h, crop_w = job["crop_mask"].shape
+                crop_edges = edges[y1 : y1 + crop_h, x1 : x1 + crop_w]
+                chosen = _pick_detailed_mask(candidates, job["crop_mask"], crop_edges)
+                full = np.zeros(section.shape, dtype=bool)
+                full[y1 : y1 + crop_h, x1 : x1 + crop_w] = chosen[:crop_h, :crop_w]
+                pred_by_id[int(job["section_id"])] = full
     except Exception as exc:
         print(f"SAM refine failed ({exc}); falling back to GrabCut.")
         return grabcut_snap(rgb, section)
 
-    if masks.ndim != 4 or masks.shape[0] != len(ids):
-        print("SAM returned unexpected mask shape; falling back to GrabCut.")
+    if len(pred_by_id) != len(ids):
+        print("SAM returned unexpected mask count; falling back to GrabCut.")
         return grabcut_snap(rgb, section)
 
     out = section.copy()
     claimed = np.zeros(section.shape, dtype=bool)
-    expand = np.ones((21, 21), np.uint8)
-    for index, section_id in enumerate(ids):
-        pred = masks[index, 0].numpy().astype(bool)
+    expand = np.ones((SAM_BORDER, SAM_BORDER), np.uint8)
+    seeds: dict[int, np.ndarray] = {}
+
+    for section_id in ids:
         original = section == section_id
+        seed_bool = _eroded_seed(original.astype(np.uint8)).astype(bool)
+        seeds[section_id] = seed_bool
+        pred = pred_by_id[section_id]
         inter = int(np.logical_and(pred, original).sum())
         union = int(np.logical_or(pred, original).sum())
         if union == 0 or inter / union < SAM_IOU_MIN:
+            claimed |= seed_bool
             continue
+
         allowed = cv2.dilate(original.astype(np.uint8), expand).astype(bool)
-        pred = pred & allowed & ~claimed
-        if int(pred.sum()) < int(original.sum()) * SAM_AREA_MIN_RATIO:
+        growth = pred & allowed & ~claimed
+        if int((growth | seed_bool).sum()) < int(original.sum()) * SAM_AREA_MIN_RATIO:
+            claimed |= seed_bool
             continue
-        out[out == section_id] = 0
-        out[pred] = section_id
-        claimed |= pred
+
+        border = original & ~seed_bool
+        out[border & ~pred] = 0
+        write = growth & ((out == 0) | (out == section_id))
+        out[write] = section_id
+        out[seed_bool] = section_id
+        claimed |= seed_bool | write
+
+    for section_id, seed_bool in seeds.items():
+        out[seed_bool] = section_id
     return out
 
 
@@ -456,7 +561,7 @@ def propagate_ids(labeled: np.ndarray, allowed: np.ndarray) -> np.ndarray:
 
 def build_section_map(rgb: np.ndarray, pred: np.ndarray) -> np.ndarray:
     height, width = pred.shape
-    min_area = max(350, int(height * width * 0.0012))
+    min_area = max(120, int(height * width * 0.0004))
     section = np.zeros((height, width), dtype=np.uint8)
     next_id = 1
 

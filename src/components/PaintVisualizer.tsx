@@ -10,8 +10,7 @@ const DEFAULT_BRUSH = 32;
 const MAX_CANVAS_EDGE = 4096;
 const SEGMENT_URL = "http://localhost:8000/segment";
 const BRUSH_DRAG_THRESHOLD_PX = 6;
-const MIN_REGION_FRACTION = 0.0004;
-const MIN_REGION_PIXELS = 180;
+const SPECKLE_PIXELS = 48;
 
 type BlendMode = "multiply" | "color";
 type Point = { x: number; y: number };
@@ -50,14 +49,15 @@ function regionAt(
   height: number,
   regionIds: Int32Array,
   radius = 0,
+  sizes?: number[],
 ) {
   const x = Math.min(width - 1, Math.max(0, Math.floor(point.x)));
   const y = Math.min(height - 1, Math.max(0, Math.floor(point.y)));
-  if (radius <= 0) {
-    return regionIds[y * width + x] ?? -1;
-  }
+  const exact = regionIds[y * width + x] ?? -1;
+  if (exact >= 0) return exact;
+  if (radius <= 0) return -1;
 
-  const votes = new Map<number, number>();
+  const nearby = new Set<number>();
   const reach = Math.max(1, Math.round(radius));
   for (let dy = -reach; dy <= reach; dy++) {
     for (let dx = -reach; dx <= reach; dx++) {
@@ -67,91 +67,20 @@ function regionAt(
       if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
       const id = regionIds[ny * width + nx];
       if (id < 0) continue;
-      votes.set(id, (votes.get(id) ?? 0) + 1);
+      nearby.add(id);
     }
   }
 
   let best = -1;
-  let bestVotes = 0;
-  for (const [id, count] of votes) {
-    if (count > bestVotes) {
+  let bestSize = Number.POSITIVE_INFINITY;
+  for (const id of nearby) {
+    const size = sizes?.[id] ?? Number.POSITIVE_INFINITY;
+    if (size < bestSize) {
       best = id;
-      bestVotes = count;
+      bestSize = size;
     }
   }
   return best;
-}
-
-function mergeTinyRegions(
-  regionIds: Int32Array,
-  width: number,
-  height: number,
-  counts: number[],
-  minPixels: number,
-) {
-  const regionCount = counts.length;
-
-  for (let pass = 0; pass < 4; pass++) {
-    const tiny = new Uint8Array(regionCount);
-    for (let id = 0; id < regionCount; id++) {
-      tiny[id] = counts[id] > 0 && counts[id] < minPixels ? 1 : 0;
-    }
-
-    const votes: Map<number, number>[] = Array.from(
-      { length: regionCount },
-      () => new Map(),
-    );
-
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const index = y * width + x;
-        const id = regionIds[index];
-        if (id < 0 || !tiny[id]) continue;
-
-        const neighbors = [
-          x > 0 ? regionIds[index - 1] : -1,
-          x + 1 < width ? regionIds[index + 1] : -1,
-          y > 0 ? regionIds[index - width] : -1,
-          y + 1 < height ? regionIds[index + width] : -1,
-        ];
-
-        for (const neighbor of neighbors) {
-          if (neighbor < 0 || neighbor === id || tiny[neighbor]) continue;
-          const tally = votes[id];
-          tally.set(neighbor, (tally.get(neighbor) ?? 0) + 1);
-        }
-      }
-    }
-
-    const remap = new Int32Array(regionCount).fill(-1);
-    let changed = false;
-    for (let id = 0; id < regionCount; id++) {
-      if (!tiny[id]) continue;
-      let best = -1;
-      let bestCount = 0;
-      for (const [neighbor, count] of votes[id]) {
-        if (count > bestCount) {
-          best = neighbor;
-          bestCount = count;
-        }
-      }
-      if (best >= 0) {
-        remap[id] = best;
-        changed = true;
-      }
-    }
-
-    if (!changed) break;
-
-    for (let i = 0; i < regionIds.length; i++) {
-      const id = regionIds[i];
-      if (id >= 0 && remap[id] >= 0) {
-        counts[remap[id]] += 1;
-        counts[id] -= 1;
-        regionIds[i] = remap[id];
-      }
-    }
-  }
 }
 
 function computeRegions(
@@ -160,64 +89,28 @@ function computeRegions(
   height: number,
 ) {
   const regionIds = new Int32Array(width * height).fill(-1);
-  const counts: number[] = [];
-  let nextId = 0;
-  const minPixels = Math.max(
-    MIN_REGION_PIXELS,
-    Math.floor(width * height * MIN_REGION_FRACTION),
-  );
+  const sizes = new Array<number>(256).fill(0);
 
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
-      if (regionIds[idx] !== -1) continue;
-
-      const classId = rgba[idx * 4];
-      if (classId === 0) continue;
-
-      const queue = [idx];
-      regionIds[idx] = nextId;
-      let count = 0;
-      let head = 0;
-
-      while (head < queue.length) {
-        const current = queue[head++];
-        count++;
-        const cx = current % width;
-        const cy = (current / width) | 0;
-
-        for (let oy = -1; oy <= 1; oy++) {
-          for (let ox = -1; ox <= 1; ox++) {
-            if (ox === 0 && oy === 0) continue;
-            const nx = cx + ox;
-            const ny = cy + oy;
-            if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-            const neighbor = ny * width + nx;
-            if (regionIds[neighbor] !== -1) continue;
-            if (rgba[neighbor * 4] !== classId) continue;
-            regionIds[neighbor] = nextId;
-            queue.push(neighbor);
-          }
-        }
-      }
-
-      counts[nextId] = count;
-      nextId++;
-    }
-  }
-
-  mergeTinyRegions(regionIds, width, height, counts, minPixels);
-
-  const selectable = new Set<number>();
-  for (let id = 0; id < counts.length; id++) {
-    if (counts[id] >= minPixels) selectable.add(id);
+  for (let i = 0; i < width * height; i++) {
+    const label = rgba[i * 4];
+    if (label === 0) continue;
+    regionIds[i] = label;
+    sizes[label] += 1;
   }
 
   for (let i = 0; i < regionIds.length; i++) {
-    if (!selectable.has(regionIds[i])) regionIds[i] = -1;
+    const id = regionIds[i];
+    if (id >= 0 && sizes[id] < SPECKLE_PIXELS) {
+      regionIds[i] = -1;
+    }
   }
 
-  return { regionIds, sectionCount: selectable.size };
+  let sectionCount = 0;
+  for (let id = 1; id < sizes.length; id++) {
+    if (sizes[id] >= SPECKLE_PIXELS) sectionCount += 1;
+  }
+
+  return { regionIds, sizes, sectionCount };
 }
 
 function buildHighlightCanvas(
@@ -341,6 +234,7 @@ export default function PaintVisualizer() {
   const lastPointRef = useRef<Point | null>(null);
   const pointerStartRef = useRef<Point | null>(null);
   const regionIdsRef = useRef<Int32Array | null>(null);
+  const regionSizesRef = useRef<number[] | null>(null);
   const hoveredRegionRef = useRef(-1);
   const outlineCacheRef = useRef(new Map<string, HTMLCanvasElement>());
   const detectGenerationRef = useRef(0);
@@ -540,7 +434,7 @@ export default function PaintVisualizer() {
         labelBitmap.close();
 
         const pixels = labelCtx.getImageData(0, 0, canvas.width, canvas.height);
-        const { regionIds, sectionCount: count } = computeRegions(
+        const { regionIds, sizes, sectionCount: count } = computeRegions(
           pixels.data,
           canvas.width,
           canvas.height,
@@ -549,6 +443,7 @@ export default function PaintVisualizer() {
         if (generation !== detectGenerationRef.current) return;
 
         regionIdsRef.current = regionIds;
+        regionSizesRef.current = sizes;
         outlineCacheRef.current = new Map();
         hoveredRegionRef.current = -1;
         setHoveringSection(false);
@@ -600,6 +495,7 @@ export default function PaintVisualizer() {
       originalFileRef.current = file;
       detectGenerationRef.current += 1;
       regionIdsRef.current = null;
+      regionSizesRef.current = null;
       outlineCacheRef.current = new Map();
       hoveredRegionRef.current = -1;
       setSectionCount(0);
@@ -677,6 +573,7 @@ export default function PaintVisualizer() {
           canvas.height,
           regionIds,
           8 * displayScale(canvas),
+          regionSizesRef.current ?? undefined,
         ),
       );
     }
@@ -729,6 +626,7 @@ export default function PaintVisualizer() {
           canvas.height,
           regionIds,
           8 * displayScale(canvas),
+          regionSizesRef.current ?? undefined,
         ),
       );
     }
