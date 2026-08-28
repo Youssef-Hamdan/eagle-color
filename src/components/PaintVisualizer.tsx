@@ -239,6 +239,7 @@ export default function PaintVisualizer() {
   const hoveredRegionRef = useRef(-1);
   const outlineCacheRef = useRef(new Map<string, HTMLCanvasElement>());
   const detectGenerationRef = useRef(0);
+  const brushCursorRef = useRef<HTMLDivElement>(null);
 
   const [hasImage, setHasImage] = useState(false);
   const [color, setColor] = useState(DEFAULT_COLOR);
@@ -248,7 +249,6 @@ export default function PaintVisualizer() {
   const [error, setError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [sectionCount, setSectionCount] = useState(0);
-  const [hoveringSection, setHoveringSection] = useState(false);
 
   const getPaintLayer = useCallback((width: number, height: number) => {
     let layer = paintLayerRef.current;
@@ -303,11 +303,23 @@ export default function PaintVisualizer() {
     ctx.drawImage(highlight, 0, 0);
   }, [blendMode, color, tool]);
 
+  const moveBrushCursor = useCallback((x: number, y: number) => {
+    const el = brushCursorRef.current;
+    if (!el) return;
+    el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+    el.style.opacity = "1";
+  }, []);
+
+  const hideBrushCursor = useCallback(() => {
+    const el = brushCursorRef.current;
+    if (!el) return;
+    el.style.opacity = "0";
+  }, []);
+
   const setHoveredRegion = useCallback(
     (regionId: number) => {
       if (hoveredRegionRef.current === regionId) return;
       hoveredRegionRef.current = regionId;
-      setHoveringSection(regionId >= 0);
       compositeView();
     },
     [compositeView],
@@ -475,7 +487,6 @@ export default function PaintVisualizer() {
         regionSizesRef.current = sizes;
         outlineCacheRef.current = new Map();
         hoveredRegionRef.current = -1;
-        setHoveringSection(false);
         setSectionCount(count);
         compositeView();
       } catch (err) {
@@ -528,7 +539,6 @@ export default function PaintVisualizer() {
       outlineCacheRef.current = new Map();
       hoveredRegionRef.current = -1;
       setSectionCount(0);
-      setHoveringSection(false);
 
       const image = new Image();
       image.onload = () => {
@@ -582,6 +592,8 @@ export default function PaintVisualizer() {
     const point = getCanvasPoint(event, canvas);
     pointerStartRef.current = point;
     lastPointRef.current = point;
+    const rect = canvas.getBoundingClientRect();
+    moveBrushCursor(event.clientX - rect.left, event.clientY - rect.top);
 
     if (!regionIdsRef.current) {
       strokeOnLayer(canvas, point, point);
@@ -593,6 +605,8 @@ export default function PaintVisualizer() {
     if (!canvas) return;
 
     const point = getCanvasPoint(event, canvas);
+    const rect = canvas.getBoundingClientRect();
+    moveBrushCursor(event.clientX - rect.left, event.clientY - rect.top);
     const regionIds = regionIdsRef.current;
     if (regionIds) {
       setHoveredRegion(
@@ -647,6 +661,16 @@ export default function PaintVisualizer() {
       canvas.releasePointerCapture(event.pointerId);
     }
 
+    if (canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const inside =
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom;
+      if (!inside) hideBrushCursor();
+    }
+
     if (!didDrag && start && canvas) {
       const regionId = regionIds
         ? regionAt(
@@ -670,6 +694,7 @@ export default function PaintVisualizer() {
   const handlePointerLeave = () => {
     if (drawingRef.current) return;
     setHoveredRegion(-1);
+    hideBrushCursor();
   };
 
   const handleClear = () => {
@@ -925,21 +950,38 @@ export default function PaintVisualizer() {
               : () => setError("Upload a room photo before painting.")
           }
         >
-          <canvas
-            ref={canvasRef}
-            width={1600}
-            height={900}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={stopDrawing}
-            onPointerCancel={stopDrawing}
-            onPointerLeave={handlePointerLeave}
-            className={`max-h-[70vh] w-auto max-w-full touch-none rounded-xl bg-white shadow-sm ${
-              hasImage ? "" : "hidden"
-            } ${hoveringSection ? "cursor-pointer" : tool === "erase" ? "cursor-cell" : "cursor-crosshair"}`}
-            style={{ height: "auto" }}
-            aria-label="Paint visualizer canvas"
-          />
+          <div
+            className={`relative max-h-[70vh] max-w-full overflow-hidden rounded-xl shadow-sm ${
+              hasImage ? "inline-block" : "hidden"
+            }`}
+          >
+            <canvas
+              ref={canvasRef}
+              width={1600}
+              height={900}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={stopDrawing}
+              onPointerCancel={stopDrawing}
+              onPointerLeave={handlePointerLeave}
+              className="block max-h-[70vh] w-auto max-w-full cursor-none touch-none bg-white"
+              style={{ height: "auto" }}
+              aria-label="Paint visualizer canvas"
+            />
+            <div
+              ref={brushCursorRef}
+              aria-hidden
+              className="pointer-events-none absolute top-0 left-0 rounded-full border-2 opacity-0"
+              style={{
+                width: brushSize,
+                height: brushSize,
+                borderColor: tool === "erase" ? "#ffffff" : color,
+                boxShadow: "0 0 0 1px rgba(15, 23, 42, 0.75)",
+                backgroundColor:
+                  tool === "erase" ? "rgba(255,255,255,0.18)" : `${color}4D`,
+              }}
+            />
+          </div>
           {!hasImage ? (
             <div className="flex items-center justify-center p-6">
               <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-8 text-center shadow-sm">
