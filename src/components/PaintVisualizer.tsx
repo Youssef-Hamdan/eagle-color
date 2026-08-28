@@ -11,7 +11,7 @@ const MAX_CANVAS_EDGE = 4096;
 const SEGMENT_URL = "http://localhost:8000/segment";
 const SPECKLE_PIXELS = 48;
 
-type BlendMode = "multiply" | "color";
+type BlendMode = "realistic" | "multiply";
 type Tool = "fill" | "paint" | "erase";
 type Point = { x: number; y: number };
 
@@ -243,7 +243,7 @@ export default function PaintVisualizer() {
   const [hasImage, setHasImage] = useState(false);
   const [color, setColor] = useState(DEFAULT_COLOR);
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH);
-  const [blendMode, setBlendMode] = useState<BlendMode>("multiply");
+  const [blendMode, setBlendMode] = useState<BlendMode>("realistic");
   const [tool, setTool] = useState<Tool>("fill");
   const [error, setError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
@@ -276,8 +276,19 @@ export default function PaintVisualizer() {
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
     if (layer) {
-      ctx.globalCompositeOperation = blendMode;
-      ctx.drawImage(layer, 0, 0);
+      if (blendMode === "realistic") {
+        // Keep the photo's lighting and texture; only replace hue/saturation.
+        ctx.globalCompositeOperation = "color";
+        ctx.drawImage(layer, 0, 0);
+        // A light multiply so it reads as pigment on plaster, not a hue filter.
+        ctx.globalCompositeOperation = "multiply";
+        ctx.globalAlpha = 0.16;
+        ctx.drawImage(layer, 0, 0);
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.globalCompositeOperation = "multiply";
+        ctx.drawImage(layer, 0, 0);
+      }
       ctx.globalCompositeOperation = "source-over";
     }
 
@@ -809,19 +820,25 @@ export default function PaintVisualizer() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium text-slate-700">Blend</span>
-                {(["multiply", "color"] as const).map((mode) => (
+                <span className="text-sm font-medium text-slate-700">Look</span>
+                {(
+                  [
+                    ["realistic", "Realistic"],
+                    ["multiply", "Stain"],
+                  ] as const
+                ).map(([mode, label]) => (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => setBlendMode(mode)}
-                    className={`h-9 rounded-full px-3 text-sm font-medium capitalize transition ${
+                    aria-pressed={blendMode === mode}
+                    className={`h-9 rounded-full px-3 text-sm font-medium transition ${
                       blendMode === mode
                         ? "bg-[#00AAE2] text-white"
                         : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                     }`}
                   >
-                    {mode}
+                    {label}
                   </button>
                 ))}
               </div>
