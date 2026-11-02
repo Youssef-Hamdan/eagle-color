@@ -1,31 +1,217 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { Locale } from "@/i18n/config";
+import type { Messages } from "@/i18n/messages";
+import { InspiredGallery } from "@/components/InspiredGallery";
+import { VisualizerPalette } from "@/components/VisualizerPalette";
 
-const SWATCHES = ["#282561", "#00AAE2", "#BCD683", "#FF9D00"] as const;
-const DEFAULT_COLOR = "#00AAE2";
 const MIN_BRUSH = 4;
 const MAX_BRUSH = 96;
 const DEFAULT_BRUSH = 32;
 const MAX_CANVAS_EDGE = 4096;
-const SEGMENT_URL = "http://localhost:8000/segment";
+const SEGMENT_URL =
+  process.env.NEXT_PUBLIC_SEGMENT_URL ?? "http://localhost:8000/segment";
 const SPECKLE_PIXELS = 48;
+/** Photopea often saves "black" as RGB 1,1,1. Treat near-black as unpaintable. */
+const UNPAINTABLE_MAX = 15;
+/** Snap mask greys so anti-aliased edges do not become extra walls. */
+const COLOR_STEP = 16;
 
-type BlendMode = "realistic" | "multiply";
+function quantizeChannel(value: number) {
+  return Math.min(255, Math.round(value / COLOR_STEP) * COLOR_STEP);
+}
+
 type Tool = "fill" | "paint" | "erase";
 type Point = { x: number; y: number };
+type LightingMap = {
+  shading: Float32Array;
+  meanR: Float32Array;
+  meanG: Float32Array;
+  meanB: Float32Array;
+};
+
+/** Bounce light so paint still reads in corners, like a real matte wall. */
+const LIGHT_AMBIENT = 0.16;
+/** Keep a little of the photo's warm/cool light without leaking the old wall color. */
+const LIGHT_COLOR_MIX = 0.28;
+
+const SRGB_TO_LINEAR = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const x = i / 255;
+  SRGB_TO_LINEAR[i] =
+    x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+}
+
+const LINEAR_TO_SRGB = new Uint8ClampedArray(2049);
+for (let i = 0; i <= 2048; i++) {
+  const x = i / 1024;
+  const y =
+    x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055;
+  LINEAR_TO_SRGB[i] = Math.round(Math.min(1, Math.max(0, y)) * 255);
+}
+
+function linearToSrgbByte(value: number) {
+  if (value <= 0) return 0;
+  if (value >= 2) return 255;
+  return LINEAR_TO_SRGB[(value * 1024 + 0.5) | 0];
+}
+
+function pixelLuma(r: number, g: number, b: number) {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function buildLightingMap(
+  orig: ImageData,
+  regionIds: Int32Array | null,
+  regionCount: number,
+): LightingMap {
+  const data = orig.data;
+  const n = orig.width * orig.height;
+  const slots = Math.max(1, regionCount + 1);
+  const sumR = new Float64Array(slots);
+  const sumG = new Float64Array(slots);
+  const sumB = new Float64Array(slots);
+  const sumY = new Float64Array(slots);
+  const counts = new Uint32Array(slots);
+  let globalY = 0;
+  let globalCount = 0;
+
+  for (let i = 0; i < n; i++) {
+    const id = regionIds ? regionIds[i] : 0;
+    if (regionIds && id < 0) continue;
+    const offset = i * 4;
+    const r = SRGB_TO_LINEAR[data[offset]];
+    const g = SRGB_TO_LINEAR[data[offset + 1]];
+    const b = SRGB_TO_LINEAR[data[offset + 2]];
+    const y = pixelLuma(r, g, b);
+    const slot = regionIds ? id : 0;
+    sumR[slot] += r;
+    sumG[slot] += g;
+    sumB[slot] += b;
+    sumY[slot] += y;
+    counts[slot] += 1;
+    globalY += y;
+    globalCount += 1;
+  }
+
+  const meanR = new Float32Array(slots);
+  const meanG = new Float32Array(slots);
+  const meanB = new Float32Array(slots);
+  const meanY = new Float32Array(slots);
+  const globalMeanY = globalCount > 0 ? globalY / globalCount : 0.45;
+  for (let i = 0; i < slots; i++) {
+    if (!counts[i]) {
+      meanY[i] = globalMeanY;
+      continue;
+    }
+    meanR[i] = sumR[i] / counts[i];
+    meanG[i] = sumG[i] / counts[i];
+    meanB[i] = sumB[i] / counts[i];
+    meanY[i] = sumY[i] / counts[i];
+  }
+
+  const shading = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const id = regionIds ? regionIds[i] : 0;
+    const offset = i * 4;
+    const y = pixelLuma(
+      SRGB_TO_LINEAR[data[offset]],
+      SRGB_TO_LINEAR[data[offset + 1]],
+      SRGB_TO_LINEAR[data[offset + 2]],
+    );
+    const avg =
+      id >= 0 ? meanY[id] || globalMeanY : globalMeanY;
+    shading[i] = y / Math.max(avg, 0.06);
+  }
+
+  return { shading, meanR, meanG, meanB };
+}
+
+function applyPaintLighting(
+  dest: ImageData,
+  orig: ImageData,
+  paint: ImageData,
+  lighting: LightingMap,
+  regionIds: Int32Array | null,
+) {
+  const out = dest.data;
+  const src = orig.data;
+  const layer = paint.data;
+  const { shading, meanR, meanG, meanB } = lighting;
+  const n = shading.length;
+  out.set(src);
+
+  for (let i = 0; i < n; i++) {
+    const offset = i * 4;
+    const alpha = layer[offset + 3];
+    if (alpha === 0) continue;
+
+    const t = alpha / 255;
+    const origR = SRGB_TO_LINEAR[src[offset]];
+    const origG = SRGB_TO_LINEAR[src[offset + 1]];
+    const origB = SRGB_TO_LINEAR[src[offset + 2]];
+    const paintR = SRGB_TO_LINEAR[layer[offset]];
+    const paintG = SRGB_TO_LINEAR[layer[offset + 1]];
+    const paintB = SRGB_TO_LINEAR[layer[offset + 2]];
+
+    let shadeR = shading[i];
+    let shadeG = shading[i];
+    let shadeB = shading[i];
+    const id = regionIds ? regionIds[i] : -1;
+    if (id >= 0) {
+      const mix = LIGHT_COLOR_MIX;
+      if (meanR[id] > 0.04) {
+        shadeR = shadeR * (1 - mix) + (origR / meanR[id]) * mix;
+      }
+      if (meanG[id] > 0.04) {
+        shadeG = shadeG * (1 - mix) + (origG / meanG[id]) * mix;
+      }
+      if (meanB[id] > 0.04) {
+        shadeB = shadeB * (1 - mix) + (origB / meanB[id]) * mix;
+      }
+    }
+
+    shadeR = LIGHT_AMBIENT + (1 - LIGHT_AMBIENT) * shadeR;
+    shadeG = LIGHT_AMBIENT + (1 - LIGHT_AMBIENT) * shadeG;
+    shadeB = LIGHT_AMBIENT + (1 - LIGHT_AMBIENT) * shadeB;
+
+    const outR = origR * (1 - t) + paintR * shadeR * t;
+    const outG = origG * (1 - t) + paintG * shadeG * t;
+    const outB = origB * (1 - t) + paintB * shadeB * t;
+
+    out[offset] = linearToSrgbByte(outR);
+    out[offset + 1] = linearToSrgbByte(outG);
+    out[offset + 2] = linearToSrgbByte(outB);
+    out[offset + 3] = 255;
+  }
+}
+
+function getContainedDrawRect(canvas: HTMLCanvasElement) {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height || !canvas.width || !canvas.height) {
+    return rect;
+  }
+  const imageAspect = canvas.width / canvas.height;
+  const boxAspect = rect.width / rect.height;
+  if (boxAspect > imageAspect) {
+    const width = rect.height * imageAspect;
+    const left = rect.left + (rect.width - width) / 2;
+    return { left, top: rect.top, width, height: rect.height, right: left + width, bottom: rect.bottom };
+  }
+  const height = rect.width / imageAspect;
+  const top = rect.top + (rect.height - height) / 2;
+  return { left: rect.left, top, width: rect.width, height, right: rect.right, bottom: top + height };
+}
 
 function getCanvasPoint(
   event: Pick<PointerEvent, "clientX" | "clientY">,
   canvas: HTMLCanvasElement,
 ): Point {
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-
+  const draw = getContainedDrawRect(canvas);
   return {
-    x: (event.clientX - rect.left) * scaleX,
-    y: (event.clientY - rect.top) * scaleY,
+    x: ((event.clientX - draw.left) / draw.width) * canvas.width,
+    y: ((event.clientY - draw.top) / draw.height) * canvas.height,
   };
 }
 
@@ -88,29 +274,78 @@ function computeRegions(
   width: number,
   height: number,
 ) {
-  const regionIds = new Int32Array(width * height).fill(-1);
-  const sizes = new Array<number>(256).fill(0);
+  const count = width * height;
+  let maxChannel = 0;
+  for (let i = 0; i < count; i++) {
+    const offset = i * 4;
+    if (rgba[offset] > maxChannel) maxChannel = rgba[offset];
+    if (rgba[offset + 1] > maxChannel) maxChannel = rgba[offset + 1];
+    if (rgba[offset + 2] > maxChannel) maxChannel = rgba[offset + 2];
+  }
+  // Painted masks use visible greys; AI label maps use small integer IDs.
+  const emptyMax = maxChannel >= 40 ? UNPAINTABLE_MAX : 0;
 
-  for (let i = 0; i < width * height; i++) {
-    const label = rgba[i * 4];
-    if (label === 0) continue;
-    regionIds[i] = label;
-    sizes[label] += 1;
+  const keys = new Uint32Array(count);
+  const tallies = new Map<number, number>();
+  for (let i = 0; i < count; i++) {
+    const offset = i * 4;
+    const r = rgba[offset];
+    const g = rgba[offset + 1];
+    const b = rgba[offset + 2];
+    if (r <= emptyMax && g <= emptyMax && b <= emptyMax) continue;
+    const key =
+      ((quantizeChannel(r) << 16) |
+        (quantizeChannel(g) << 8) |
+        quantizeChannel(b)) >>>
+        0 || 0x01000000;
+    keys[i] = key;
+    tallies.set(key, (tallies.get(key) ?? 0) + 1);
   }
 
+  const keyToId = new Map<number, number>();
+  const sizes = [0];
+  let nextId = 1;
+  for (const [key, pixels] of tallies) {
+    if (pixels < SPECKLE_PIXELS) continue;
+    keyToId.set(key, nextId);
+    sizes[nextId] = pixels;
+    nextId += 1;
+  }
+
+  const regionIds = new Int32Array(count).fill(-1);
+  for (let i = 0; i < count; i++) {
+    const key = keys[i];
+    if (!key) continue;
+    const id = keyToId.get(key);
+    if (id === undefined) continue;
+    regionIds[i] = id;
+  }
+
+  return { regionIds, sizes, sectionCount: nextId - 1 };
+}
+
+function buildPaintableMask(
+  regionIds: Int32Array,
+  width: number,
+  height: number,
+) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return canvas;
+  const imageData = ctx.createImageData(width, height);
+  const data = imageData.data;
   for (let i = 0; i < regionIds.length; i++) {
-    const id = regionIds[i];
-    if (id >= 0 && sizes[id] < SPECKLE_PIXELS) {
-      regionIds[i] = -1;
-    }
+    if (regionIds[i] < 0) continue;
+    const offset = i * 4;
+    data[offset] = 255;
+    data[offset + 1] = 255;
+    data[offset + 2] = 255;
+    data[offset + 3] = 255;
   }
-
-  let sectionCount = 0;
-  for (let id = 1; id < sizes.length; id++) {
-    if (sizes[id] >= SPECKLE_PIXELS) sectionCount += 1;
-  }
-
-  return { regionIds, sizes, sectionCount };
+  ctx.putImageData(imageData, 0, 0);
+  return canvas;
 }
 
 function buildHighlightCanvas(
@@ -119,7 +354,6 @@ function buildHighlightCanvas(
   height: number,
   regionId: number,
   fill: { r: number; g: number; b: number },
-  stroke: number,
 ) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -129,13 +363,6 @@ function buildHighlightCanvas(
 
   const imageData = ctx.createImageData(width, height);
   const data = imageData.data;
-  const radius = Math.max(0, stroke - 1);
-  const radiusSq = radius * radius;
-
-  const inRegion = (x: number, y: number) => {
-    if (x < 0 || y < 0 || x >= width || y >= height) return false;
-    return regionIds[y * width + x] === regionId;
-  };
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -145,27 +372,6 @@ function buildHighlightCanvas(
       data[pixel + 1] = fill.g;
       data[pixel + 2] = fill.b;
       data[pixel + 3] = 72;
-
-      const edge =
-        !inRegion(x - 1, y) ||
-        !inRegion(x + 1, y) ||
-        !inRegion(x, y - 1) ||
-        !inRegion(x, y + 1);
-      if (!edge) continue;
-
-      for (let dy = -radius; dy <= radius; dy++) {
-        for (let dx = -radius; dx <= radius; dx++) {
-          if (radius > 0 && dx * dx + dy * dy > radiusSq) continue;
-          const nx = x + dx;
-          const ny = y + dy;
-          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-          const outline = (ny * width + nx) * 4;
-          data[outline] = 0;
-          data[outline + 1] = 0;
-          data[outline + 2] = 0;
-          data[outline + 3] = 255;
-        }
-      }
     }
   }
 
@@ -197,18 +403,22 @@ function buildRegionMask(
   }
 
   const closed = new Uint8Array(data);
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
+  // Close 2–3px unpainted holes without expanding into other walls.
+  const radius = 2;
+  const neighborCount = (radius * 2 + 1) ** 2 - 1;
+  const voteMin = Math.ceil((neighborCount * 2) / 3);
+  for (let y = radius; y < height - radius; y++) {
+    for (let x = radius; x < width - radius; x++) {
       const index = y * width + x;
-      if (regionIds[index] === regionId) continue;
+      if (regionIds[index] >= 0) continue;
       let votes = 0;
-      for (let oy = -1; oy <= 1; oy++) {
-        for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -radius; oy <= radius; oy++) {
+        for (let ox = -radius; ox <= radius; ox++) {
           if (ox === 0 && oy === 0) continue;
           if (regionIds[(y + oy) * width + (x + ox)] === regionId) votes++;
         }
       }
-      if (votes >= 5) {
+      if (votes >= voteMin) {
         const pixel = index * 4;
         closed[pixel] = 255;
         closed[pixel + 1] = 255;
@@ -222,32 +432,55 @@ function buildRegionMask(
   return canvas;
 }
 
-export default function PaintVisualizer() {
+export default function PaintVisualizer({
+  locale,
+  messages,
+  preferredColorId,
+  initialImageSrc,
+  initialMaskSrc,
+  startUpload = false,
+}: {
+  locale: Locale;
+  messages: Messages;
+  preferredColorId?: string;
+  initialImageSrc?: string;
+  initialMaskSrc?: string;
+  startUpload?: boolean;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const paintLayerRef = useRef<HTMLCanvasElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const originalFileRef = useRef<File | null>(null);
-  const objectUrlRef = useRef<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const drawingRef = useRef(false);
   const didDragRef = useRef(false);
   const lastPointRef = useRef<Point | null>(null);
   const pointerStartRef = useRef<Point | null>(null);
   const regionIdsRef = useRef<Int32Array | null>(null);
   const regionSizesRef = useRef<number[] | null>(null);
+  const paintableMaskRef = useRef<HTMLCanvasElement | null>(null);
   const hoveredRegionRef = useRef(-1);
   const outlineCacheRef = useRef(new Map<string, HTMLCanvasElement>());
   const detectGenerationRef = useRef(0);
   const brushCursorRef = useRef<HTMLDivElement>(null);
+  const originalDataRef = useRef<ImageData | null>(null);
+  const lightingRef = useRef<LightingMap | null>(null);
+  const paintedCacheRef = useRef<HTMLCanvasElement | null>(null);
+  const paintRevisionRef = useRef(0);
+  const compositedRevisionRef = useRef(-1);
+  const paintEmptyRef = useRef(true);
 
   const [hasImage, setHasImage] = useState(false);
-  const [color, setColor] = useState(DEFAULT_COLOR);
+  const [imageMode, setImageMode] = useState<"none" | "preset" | "upload">(
+    "none",
+  );
+  const [color, setColor] = useState("");
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH);
-  const [blendMode, setBlendMode] = useState<BlendMode>("realistic");
   const [tool, setTool] = useState<Tool>("fill");
   const [error, setError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [sectionCount, setSectionCount] = useState(0);
+  const [scenesOpen, setScenesOpen] = useState(false);
 
   const getPaintLayer = useCallback((width: number, height: number) => {
     let layer = paintLayerRef.current;
@@ -259,13 +492,33 @@ export default function PaintVisualizer() {
       layer.width = width;
       layer.height = height;
     }
+    layer.getContext("2d", { willReadFrequently: true });
     return layer;
+  }, []);
+
+  const markPaintChanged = useCallback((empty: boolean) => {
+    paintEmptyRef.current = empty;
+    paintRevisionRef.current += 1;
+  }, []);
+
+  const rebuildLighting = useCallback(() => {
+    const orig = originalDataRef.current;
+    if (!orig) {
+      lightingRef.current = null;
+      return;
+    }
+    const sizes = regionSizesRef.current;
+    lightingRef.current = buildLightingMap(
+      orig,
+      regionIdsRef.current,
+      sizes ? sizes.length - 1 : 0,
+    );
+    compositedRevisionRef.current = -1;
   }, []);
 
   const compositeView = useCallback(() => {
     const canvas = canvasRef.current;
     const image = imageRef.current;
-    const layer = paintLayerRef.current;
     if (!canvas || !image) return;
 
     const ctx = canvas.getContext("2d");
@@ -273,31 +526,57 @@ export default function PaintVisualizer() {
 
     ctx.globalCompositeOperation = "source-over";
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-    if (layer) {
-      if (blendMode === "realistic") {
-        // Keep the photo's lighting and texture; only replace hue/saturation.
-        ctx.globalCompositeOperation = "color";
-        ctx.drawImage(layer, 0, 0);
-        // A light multiply so it reads as pigment on plaster, not a hue filter.
-        ctx.globalCompositeOperation = "multiply";
-        ctx.globalAlpha = 0.16;
-        ctx.drawImage(layer, 0, 0);
-        ctx.globalAlpha = 1;
-      } else {
-        ctx.globalCompositeOperation = "multiply";
-        ctx.drawImage(layer, 0, 0);
+    const orig = originalDataRef.current;
+    const lighting = lightingRef.current;
+    const layer = paintLayerRef.current;
+
+    if (
+      orig &&
+      lighting &&
+      layer &&
+      !paintEmptyRef.current &&
+      orig.width === canvas.width &&
+      orig.height === canvas.height
+    ) {
+      if (compositedRevisionRef.current !== paintRevisionRef.current) {
+        const paintCtx = layer.getContext("2d", { willReadFrequently: true });
+        if (paintCtx) {
+          const paint = paintCtx.getImageData(0, 0, layer.width, layer.height);
+          const dest = ctx.createImageData(orig.width, orig.height);
+          applyPaintLighting(
+            dest,
+            orig,
+            paint,
+            lighting,
+            regionIdsRef.current,
+          );
+          let cache = paintedCacheRef.current;
+          if (!cache) {
+            cache = document.createElement("canvas");
+            paintedCacheRef.current = cache;
+          }
+          cache.width = orig.width;
+          cache.height = orig.height;
+          cache.getContext("2d")?.putImageData(dest, 0, 0);
+          compositedRevisionRef.current = paintRevisionRef.current;
+        }
       }
-      ctx.globalCompositeOperation = "source-over";
+      const cache = paintedCacheRef.current;
+      if (cache) {
+        ctx.drawImage(cache, 0, 0);
+      } else {
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      }
+    } else {
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     }
 
     const regionId = hoveredRegionRef.current;
     const regionIds = regionIdsRef.current;
-    if (regionId < 0 || !regionIds || tool !== "fill") return;
+    if (regionId < 0 || !regionIds || tool !== "fill" || !color) return;
 
-    const stroke = Math.max(1, Math.round(displayScale(canvas)));
-    const cacheKey = `${regionId}:${stroke}:${tool}:${color}`;
+    const cacheKey = `${regionId}:${tool}:${color}`;
     let highlight = outlineCacheRef.current.get(cacheKey);
     if (!highlight) {
       highlight = buildHighlightCanvas(
@@ -306,12 +585,20 @@ export default function PaintVisualizer() {
         canvas.height,
         regionId,
         hexToRgb(color),
-        stroke,
       );
       outlineCacheRef.current.set(cacheKey, highlight);
     }
     ctx.drawImage(highlight, 0, 0);
-  }, [blendMode, color, tool]);
+  }, [color, tool]);
+
+  const compositeRafRef = useRef<number | null>(null);
+  const scheduleComposite = useCallback(() => {
+    if (compositeRafRef.current != null) return;
+    compositeRafRef.current = window.requestAnimationFrame(() => {
+      compositeRafRef.current = null;
+      compositeView();
+    });
+  }, [compositeView]);
 
   const moveBrushCursor = useCallback(
     (x: number, y: number) => {
@@ -341,31 +628,56 @@ export default function PaintVisualizer() {
 
   const strokeOnLayer = useCallback(
     (canvas: HTMLCanvasElement, from: Point, to: Point) => {
+      if (tool !== "erase" && !color) return;
       const layer = getPaintLayer(canvas.width, canvas.height);
       const ctx = layer.getContext("2d");
       if (!ctx) return;
 
-      ctx.globalCompositeOperation =
-        tool === "erase" ? "destination-out" : "source-over";
-      ctx.strokeStyle = tool === "erase" ? "#000000" : color;
-      ctx.lineWidth = brushSize * displayScale(canvas);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(from.x, from.y);
-      ctx.lineTo(to.x, to.y);
-      ctx.stroke();
-      ctx.globalCompositeOperation = "source-over";
-      compositeView();
+      const lineWidth = brushSize * displayScale(canvas);
+      const clip = tool === "paint" ? paintableMaskRef.current : null;
+
+      if (clip) {
+        const temp = document.createElement("canvas");
+        temp.width = canvas.width;
+        temp.height = canvas.height;
+        const tempCtx = temp.getContext("2d");
+        if (!tempCtx) return;
+        tempCtx.strokeStyle = color;
+        tempCtx.lineWidth = lineWidth;
+        tempCtx.lineCap = "round";
+        tempCtx.lineJoin = "round";
+        tempCtx.beginPath();
+        tempCtx.moveTo(from.x, from.y);
+        tempCtx.lineTo(to.x, to.y);
+        tempCtx.stroke();
+        tempCtx.globalCompositeOperation = "destination-in";
+        tempCtx.drawImage(clip, 0, 0);
+        ctx.globalCompositeOperation = "source-over";
+        ctx.drawImage(temp, 0, 0);
+      } else {
+        ctx.globalCompositeOperation =
+          tool === "erase" ? "destination-out" : "source-over";
+        ctx.strokeStyle = tool === "erase" ? "#000000" : color;
+        ctx.lineWidth = lineWidth;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+        ctx.globalCompositeOperation = "source-over";
+      }
+      markPaintChanged(false);
+      scheduleComposite();
     },
-    [brushSize, color, compositeView, getPaintLayer, tool],
+    [brushSize, color, getPaintLayer, markPaintChanged, scheduleComposite, tool],
   );
 
   const fillRegion = useCallback(
     (regionId: number) => {
       const canvas = canvasRef.current;
       const regionIds = regionIdsRef.current;
-      if (!canvas || !regionIds || regionId < 0) return;
+      if (!canvas || !regionIds || regionId < 0 || !color) return;
 
       const mask = buildRegionMask(
         regionIds,
@@ -389,9 +701,48 @@ export default function PaintVisualizer() {
 
       paintCtx.globalCompositeOperation = "source-over";
       paintCtx.drawImage(colored, 0, 0);
+      markPaintChanged(false);
       compositeView();
     },
-    [color, compositeView, getPaintLayer],
+    [color, compositeView, getPaintLayer, markPaintChanged],
+  );
+
+  const applyPresetMask = useCallback(
+    async (maskSrc: string, width: number, height: number) => {
+      const response = await fetch(maskSrc);
+      if (!response.ok) throw new Error("Could not load the room mask.");
+      const blob = await response.blob();
+      const bitmap = await createImageBitmap(blob, {
+        colorSpaceConversion: "none",
+        premultiplyAlpha: "none",
+      });
+      const maskCanvas = document.createElement("canvas");
+      maskCanvas.width = width;
+      maskCanvas.height = height;
+      const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
+      if (!maskCtx) {
+        bitmap.close();
+        throw new Error("Could not read the room mask.");
+      }
+      maskCtx.imageSmoothingEnabled = false;
+      maskCtx.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close();
+      const pixels = maskCtx.getImageData(0, 0, width, height);
+      const { regionIds, sizes, sectionCount: count } = computeRegions(
+        pixels.data,
+        width,
+        height,
+      );
+      regionIdsRef.current = regionIds;
+      regionSizesRef.current = sizes;
+      paintableMaskRef.current = buildPaintableMask(regionIds, width, height);
+      outlineCacheRef.current = new Map();
+      hoveredRegionRef.current = -1;
+      setSectionCount(count);
+      rebuildLighting();
+      compositeView();
+    },
+    [compositeView, rebuildLighting],
   );
 
   const imageToBlob = (image: HTMLImageElement) =>
@@ -416,7 +767,7 @@ export default function PaintVisualizer() {
       const canvas = canvasRef.current;
       const image = imageRef.current;
       if (!canvas || !image) {
-        setError("Upload a room photo before detecting sections.");
+        setError(messages.visualizer.needUpload);
         return;
       }
 
@@ -474,19 +825,25 @@ export default function PaintVisualizer() {
 
         regionIdsRef.current = regionIds;
         regionSizesRef.current = sizes;
+        paintableMaskRef.current = buildPaintableMask(
+          regionIds,
+          canvas.width,
+          canvas.height,
+        );
         outlineCacheRef.current = new Map();
         hoveredRegionRef.current = -1;
         setSectionCount(count);
+        rebuildLighting();
         compositeView();
       } catch (err) {
         if (generation !== detectGenerationRef.current) return;
         const networkError = err instanceof TypeError;
         setError(
           networkError
-            ? "Could not reach the segmentation server at localhost:8000."
+            ? messages.visualizer.detectError
             : err instanceof Error
               ? err.message
-              : "Section detection failed.",
+              : messages.visualizer.detectError,
         );
       } finally {
         if (generation === detectGenerationRef.current) {
@@ -494,78 +851,151 @@ export default function PaintVisualizer() {
         }
       }
     },
-    [compositeView],
+    [
+      compositeView,
+      messages.visualizer.detectError,
+      messages.visualizer.needUpload,
+      rebuildLighting,
+    ],
   );
 
-  const handleFile = useCallback(
-    (file: File | undefined) => {
-      if (!file) return;
-
-      if (!file.type.startsWith("image/")) {
-        setError("Please upload an image file (JPG, PNG, or WEBP).");
-        return;
-      }
-
+  const paintImageOntoCanvas = useCallback(
+    (
+      image: HTMLImageElement,
+      options?: { maskSrc?: string; runAi?: boolean; file?: File },
+    ) => {
       const canvas = canvasRef.current;
-      if (!canvas) return;
+      const ctx = canvas?.getContext("2d");
+      if (!canvas || !ctx) return false;
 
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        setError("This browser could not initialize the canvas.");
-        return;
-      }
+      imageRef.current = image;
 
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current);
-      }
+      const longestEdge = Math.max(image.naturalWidth, image.naturalHeight);
+      const fitScale =
+        longestEdge > MAX_CANVAS_EDGE ? MAX_CANVAS_EDGE / longestEdge : 1;
+      canvas.width = Math.round(image.naturalWidth * fitScale);
+      canvas.height = Math.round(image.naturalHeight * fitScale);
 
-      const objectUrl = URL.createObjectURL(file);
-      objectUrlRef.current = objectUrl;
-      originalFileRef.current = file;
-      detectGenerationRef.current += 1;
+      const layer = getPaintLayer(canvas.width, canvas.height);
+      layer.getContext("2d")?.clearRect(0, 0, layer.width, layer.height);
+
+      ctx.globalCompositeOperation = "source-over";
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      originalDataRef.current = ctx.getImageData(
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+      );
+      lightingRef.current = null;
+      paintedCacheRef.current = null;
+      paintEmptyRef.current = true;
+      paintRevisionRef.current = 0;
+      compositedRevisionRef.current = -1;
       regionIdsRef.current = null;
       regionSizesRef.current = null;
+      paintableMaskRef.current = null;
       outlineCacheRef.current = new Map();
       hoveredRegionRef.current = -1;
+      rebuildLighting();
       setSectionCount(0);
+      setHasImage(true);
+      setScenesOpen(false);
+      setError(null);
+      setImageMode(options?.runAi ? "upload" : "preset");
 
-      const image = new Image();
+      if (options?.maskSrc) {
+        void applyPresetMask(
+          options.maskSrc,
+          canvas.width,
+          canvas.height,
+        ).catch((err) => {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Could not load the room mask.",
+          );
+        });
+      } else if (options?.runAi) {
+        void detectSections(options.file);
+      }
+
+      return true;
+    },
+    [applyPresetMask, detectSections, getPaintLayer, rebuildLighting],
+  );
+
+  const openUploader = () => fileInputRef.current?.click();
+
+  const loadUploadedFile = useCallback(
+    (file: File) => {
+      originalFileRef.current = file;
+      const url = URL.createObjectURL(file);
+      const image = new window.Image();
       image.onload = () => {
-        imageRef.current = image;
-
-        const longestEdge = Math.max(image.naturalWidth, image.naturalHeight);
-        const fitScale =
-          longestEdge > MAX_CANVAS_EDGE ? MAX_CANVAS_EDGE / longestEdge : 1;
-        canvas.width = Math.round(image.naturalWidth * fitScale);
-        canvas.height = Math.round(image.naturalHeight * fitScale);
-
-        const layer = getPaintLayer(canvas.width, canvas.height);
-        const layerCtx = layer.getContext("2d");
-        layerCtx?.clearRect(0, 0, layer.width, layer.height);
-
-        ctx.globalCompositeOperation = "source-over";
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-        setHasImage(true);
-        setError(null);
-        void detectSections(file);
+        URL.revokeObjectURL(url);
+        paintImageOntoCanvas(image, { runAi: true, file });
       };
       image.onerror = () => {
-        originalFileRef.current = null;
-        setError("The image could not be loaded. Try another file.");
-        URL.revokeObjectURL(objectUrl);
-        objectUrlRef.current = null;
+        URL.revokeObjectURL(url);
+        setError(messages.visualizer.needUpload);
       };
-      image.src = objectUrl;
+      image.src = url;
     },
-    [detectSections, getPaintLayer],
+    [messages.visualizer.needUpload, paintImageOntoCanvas],
   );
+
+  useEffect(() => {
+    if (!startUpload || initialImageSrc) return;
+    const frame = window.requestAnimationFrame(() => openUploader());
+    return () => window.cancelAnimationFrame(frame);
+  }, [initialImageSrc, startUpload]);
+
+  useEffect(() => {
+    if (!initialImageSrc) return;
+    let cancelled = false;
+    const image = new window.Image();
+    image.onload = () => {
+      const tryPaint = (attempt = 0) => {
+        if (cancelled) return;
+        if (
+          paintImageOntoCanvas(image, {
+            maskSrc: initialMaskSrc,
+            runAi: false,
+          })
+        ) {
+          return;
+        }
+        if (attempt < 40) {
+          window.setTimeout(() => tryPaint(attempt + 1), 50);
+          return;
+        }
+        setError(messages.visualizer.needPhoto);
+      };
+      tryPaint();
+    };
+    image.onerror = () => {
+      if (!cancelled) setError(messages.visualizer.needPhoto);
+    };
+    image.src = initialImageSrc;
+    return () => {
+      cancelled = true;
+    };
+    // Load once when the preset image changes; remount covers query updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialImageSrc, initialMaskSrc]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return;
 
     if (!hasImage || !imageRef.current) {
-      setError("Upload a room photo before painting.");
+      setError(messages.visualizer.needPhoto);
+      return;
+    }
+
+    if (tool !== "erase" && !color) {
+      setError(messages.visualizer.needColor);
       return;
     }
 
@@ -581,8 +1011,7 @@ export default function PaintVisualizer() {
     const point = getCanvasPoint(event, canvas);
     pointerStartRef.current = point;
     lastPointRef.current = point;
-    const rect = canvas.getBoundingClientRect();
-    moveBrushCursor(event.clientX - rect.left, event.clientY - rect.top);
+    moveBrushCursor(event.clientX, event.clientY);
 
     if (!regionIdsRef.current && tool !== "fill") {
       strokeOnLayer(canvas, point, point);
@@ -594,8 +1023,7 @@ export default function PaintVisualizer() {
     if (!canvas) return;
 
     const point = getCanvasPoint(event, canvas);
-    const rect = canvas.getBoundingClientRect();
-    moveBrushCursor(event.clientX - rect.left, event.clientY - rect.top);
+    moveBrushCursor(event.clientX, event.clientY);
     const regionIds = regionIdsRef.current;
     if (tool === "fill" && regionIds) {
       setHoveredRegion(
@@ -604,7 +1032,7 @@ export default function PaintVisualizer() {
           canvas.width,
           canvas.height,
           regionIds,
-          8 * displayScale(canvas),
+          0,
           regionSizesRef.current ?? undefined,
         ),
       );
@@ -649,29 +1077,29 @@ export default function PaintVisualizer() {
     }
 
     if (canvas) {
-      const rect = canvas.getBoundingClientRect();
+      const draw = getContainedDrawRect(canvas);
       const inside =
-        event.clientX >= rect.left &&
-        event.clientX <= rect.right &&
-        event.clientY >= rect.top &&
-        event.clientY <= rect.bottom;
+        event.clientX >= draw.left &&
+        event.clientX <= draw.left + draw.width &&
+        event.clientY >= draw.top &&
+        event.clientY <= draw.top + draw.height;
       if (!inside) hideBrushCursor();
     }
 
     if (!didDrag && start && canvas) {
       if (tool === "fill") {
-        fillRegion(
-          regionIds
-            ? regionAt(
-                start,
-                canvas.width,
-                canvas.height,
-                regionIds,
-                8 * displayScale(canvas),
-                regionSizesRef.current ?? undefined,
-              )
-            : -1,
-        );
+        if (regionIds) {
+          fillRegion(
+            regionAt(
+              start,
+              canvas.width,
+              canvas.height,
+              regionIds,
+              0,
+              regionSizesRef.current ?? undefined,
+            ),
+          );
+        }
       } else {
         strokeOnLayer(canvas, start, start);
       }
@@ -686,7 +1114,7 @@ export default function PaintVisualizer() {
 
   const handleClear = () => {
     if (!hasImage || !imageRef.current) {
-      setError("Upload a room photo before painting.");
+      setError(messages.visualizer.needPhoto);
       return;
     }
 
@@ -695,6 +1123,7 @@ export default function PaintVisualizer() {
     if (layer && layerCtx) {
       layerCtx.clearRect(0, 0, layer.width, layer.height);
     }
+    markPaintChanged(true);
     compositeView();
     setError(null);
   };
@@ -702,7 +1131,7 @@ export default function PaintVisualizer() {
   const handleDownload = () => {
     const canvas = canvasRef.current;
     if (!canvas || !hasImage) {
-      setError("Upload a room photo before downloading.");
+      setError(messages.visualizer.needPhoto);
       return;
     }
 
@@ -721,7 +1150,7 @@ export default function PaintVisualizer() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = "paint-visualizer.png";
+      link.download = "eagle-color-visualizer.png";
       link.click();
       URL.revokeObjectURL(url);
     }, "image/png");
@@ -731,76 +1160,25 @@ export default function PaintVisualizer() {
     if (hasImage) {
       compositeView();
     }
-  }, [blendMode, compositeView, hasImage]);
+  }, [compositeView, hasImage]);
 
   useEffect(() => {
     if (tool === "fill") hideBrushCursor();
   }, [hideBrushCursor, tool]);
 
-  useEffect(() => {
-    return () => {
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current);
-      }
-    };
-  }, []);
-
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <header className="flex flex-col gap-2">
-        <p className="text-sm font-medium tracking-wide text-[#00AAE2] uppercase">
-          Canvas blending test
-        </p>
-        <h1 className="text-3xl font-semibold tracking-tight text-slate-900 sm:text-4xl">
-          Paint Visualizer
-        </h1>
-        <p className="max-w-2xl text-sm leading-6 text-slate-600 sm:text-base">
-          Upload a room photo. Walls and floors are detected automatically.
-          Hover a wall or floor and use Fill to paint the whole section, Paint
-          to brush by hand, or Erase to remove paint.
-        </p>
-      </header>
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                className="sr-only"
-                onChange={(event) => {
-                  handleFile(event.target.files?.[0]);
-                  event.target.value = "";
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex h-10 items-center rounded-full bg-[#282561] px-4 text-sm font-medium text-white transition hover:bg-[#1f1c4d] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00AAE2]"
-              >
-                Upload photo
-              </button>
-              <span className="text-sm text-slate-500">
-                {detecting
-                  ? "Detecting sections..."
-                  : sectionCount > 0
-                    ? `${sectionCount} sections ready`
-                    : hasImage
-                      ? "Photo loaded"
-                      : "No photo yet"}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium text-slate-700">Tool</span>
+    <div className="flex h-[calc(100dvh-var(--header-h))] flex-col overflow-hidden bg-background">
+      <div className="relative flex min-h-0 flex-1 bg-background">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden p-2 md:p-4">
+          {hasImage ? (
+            <aside className="z-10 flex rounded-[10px] bg-background p-1.5 shadow-sm max-md:mb-2 max-md:w-full max-md:flex-row max-md:items-center max-md:gap-1.5 md:absolute md:top-4 md:left-4 md:w-24 md:flex-col md:justify-between md:gap-4 md:p-2">
+              <div className="flex max-md:min-w-0 max-md:flex-1 max-md:flex-row max-md:items-center max-md:gap-1.5 md:flex-col md:gap-2">
                 {(
                   [
-                    ["fill", "Fill"],
-                    ["paint", "Paint"],
-                    ["erase", "Erase"],
+                    ["fill", messages.visualizer.fill],
+                    ["paint", messages.visualizer.paint],
+                    ["erase", messages.visualizer.erase],
                   ] as const
                 ).map(([value, label]) => (
                   <button
@@ -808,146 +1186,79 @@ export default function PaintVisualizer() {
                     type="button"
                     onClick={() => setTool(value)}
                     aria-pressed={tool === value}
-                    className={`h-9 rounded-full px-3 text-sm font-medium transition ${
+                    className={`flex shrink-0 flex-col items-center justify-center rounded-[10px] font-semibold tracking-[0.1em] uppercase transition max-md:h-11 max-md:w-11 max-md:gap-0 max-md:text-[8px] md:aspect-square md:gap-1.5 md:text-[10px] ${
                       tool === value
-                        ? "bg-[#282561] text-white"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        ? "bg-cyan text-white shadow-sm"
+                        : "border border-line bg-surface text-muted hover:border-cyan hover:text-foreground"
                     }`}
                   >
-                    {label}
+                    {value === "fill" ? <FillIcon /> : null}
+                    {value === "paint" ? <PaintIcon /> : null}
+                    {value === "erase" ? <EraseIcon /> : null}
+                    <span className="max-md:hidden md:inline">{label}</span>
                   </button>
                 ))}
+
+                {tool === "fill" ? null : (
+                  <div className="flex items-center justify-between rounded-[10px] border border-line bg-surface max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:flex-row max-md:gap-2 max-md:px-2 md:h-36 md:flex-col md:py-3">
+                    <p className="text-center font-semibold tracking-[0.1em] text-muted uppercase max-md:text-[8px] md:text-[9px]">
+                      {tool === "erase"
+                        ? messages.visualizer.eraser
+                        : messages.visualizer.brush}
+                    </p>
+                    <div className="flex flex-1 items-center justify-center max-md:min-w-0">
+                      <input
+                        type="range"
+                        min={MIN_BRUSH}
+                        max={MAX_BRUSH}
+                        value={brushSize}
+                        onChange={(event) =>
+                          setBrushSize(Number(event.target.value))
+                        }
+                        className="h-1.5 cursor-pointer accent-cyan max-md:w-full md:w-20 md:-rotate-90"
+                        aria-label={
+                          tool === "erase"
+                            ? messages.visualizer.eraser
+                            : messages.visualizer.brush
+                        }
+                      />
+                    </div>
+                    <span className="shrink-0 text-[10px] font-medium text-foreground">
+                      {brushSize}px
+                    </span>
+                  </div>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium text-slate-700">Look</span>
-                {(
-                  [
-                    ["realistic", "Realistic"],
-                    ["multiply", "Stain"],
-                  ] as const
-                ).map(([mode, label]) => (
+              <div className="flex shrink-0 flex-col gap-1 max-md:ml-auto">
+                <button
+                  type="button"
+                  onClick={handleClear}
+                  className="rounded-[10px] px-1.5 py-1.5 font-semibold tracking-[0.12em] text-muted uppercase hover:bg-surface hover:text-foreground max-md:max-w-16 max-md:text-[8px] max-md:leading-tight md:w-full md:text-[9px]"
+                >
+                  {messages.visualizer.clearAreas}
+                </button>
+                {imageMode === "upload" ? (
                   <button
-                    key={mode}
                     type="button"
-                    onClick={() => setBlendMode(mode)}
-                    aria-pressed={blendMode === mode}
-                    className={`h-9 rounded-full px-3 text-sm font-medium transition ${
-                      blendMode === mode
-                        ? "bg-[#00AAE2] text-white"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                    }`}
+                    onClick={() => void detectSections()}
+                    disabled={detecting}
+                    className="w-full rounded-[10px] px-1 py-1.5 text-[9px] font-semibold tracking-[0.12em] text-cyan uppercase disabled:opacity-70"
                   >
-                    {label}
+                    {detecting
+                      ? messages.visualizer.processing
+                      : messages.visualizer.detect}
                   </button>
-                ))}
+                ) : null}
               </div>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm font-medium text-slate-700">Color</span>
-              <div className="flex items-center gap-2">
-                {SWATCHES.map((swatch) => {
-                  const selected = color.toLowerCase() === swatch.toLowerCase();
-                  return (
-                    <button
-                      key={swatch}
-                      type="button"
-                      aria-label={`Select ${swatch}`}
-                      onClick={() => setColor(swatch)}
-                      className="h-9 w-9 rounded-full border border-black/10 transition"
-                      style={{
-                        backgroundColor: swatch,
-                        boxShadow: selected
-                          ? "0 0 0 2px #fff, 0 0 0 4px #00AAE2"
-                          : undefined,
-                      }}
-                    />
-                  );
-                })}
-                <label className="ml-1 flex items-center gap-2 text-sm text-slate-600">
-                  Custom
-                  <input
-                    type="color"
-                    value={color}
-                    onChange={(event) => setColor(event.target.value)}
-                    className="h-9 w-10 cursor-pointer rounded-md border border-slate-200 bg-white p-0.5"
-                    aria-label="Choose a custom paint color"
-                  />
-                </label>
-              </div>
-            </div>
-
-            {tool === "fill" ? null : (
-              <label className="flex min-w-60 flex-1 items-center gap-3 md:max-w-sm">
-                <span className="shrink-0 text-sm font-medium text-slate-700">
-                  {tool === "erase" ? "Eraser" : "Brush"} {brushSize}px
-                </span>
-                <input
-                  type="range"
-                  min={MIN_BRUSH}
-                  max={MAX_BRUSH}
-                  value={brushSize}
-                  onChange={(event) => setBrushSize(Number(event.target.value))}
-                  className="h-2 w-full cursor-pointer accent-[#00AAE2]"
-                  aria-label={tool === "erase" ? "Eraser size" : "Brush size"}
-                />
-              </label>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={handleClear}
-              className="inline-flex h-10 items-center rounded-full bg-[#282561] px-4 text-sm font-medium text-white transition hover:bg-[#1f1c4d] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00AAE2]"
-            >
-              Clear paint
-            </button>
-            <button
-              type="button"
-              onClick={handleDownload}
-              className="inline-flex h-10 items-center rounded-full border border-[#282561] px-4 text-sm font-medium text-[#282561] transition hover:bg-[#282561]/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00AAE2]"
-            >
-              Download
-            </button>
-            <button
-              type="button"
-              onClick={() => void detectSections()}
-              disabled={detecting}
-              aria-busy={detecting}
-              className="inline-flex h-10 items-center rounded-full bg-[#00AAE2] px-4 text-sm font-medium text-white transition hover:bg-[#0094c6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00AAE2] disabled:cursor-wait disabled:opacity-80"
-            >
-              {detecting ? "AI processing..." : "Detect sections"}
-            </button>
-          </div>
-
-          {error ? (
-            <p
-              role="alert"
-              className="rounded-xl border border-orange-200 bg-orange-50 px-3 py-2 text-sm text-orange-800"
-            >
-              {error}
-            </p>
+            </aside>
           ) : null}
-        </div>
-      </section>
-
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 shadow-sm">
-        <div
-          className="relative flex min-h-[280px] items-center justify-center p-3 sm:min-h-[420px] sm:p-5"
-          onPointerDown={
-            hasImage
-              ? undefined
-              : () => setError("Upload a room photo before painting.")
-          }
-        >
           <div
-            className={`relative max-h-[70vh] max-w-full overflow-hidden rounded-xl shadow-sm ${
-              hasImage ? "inline-block" : "hidden"
-            }`}
+            className={
+              hasImage
+                ? "relative min-h-0 w-full flex-1"
+                : "pointer-events-none absolute top-0 left-0 h-px w-px overflow-hidden opacity-0"
+            }
           >
             <canvas
               ref={canvasRef}
@@ -958,47 +1269,192 @@ export default function PaintVisualizer() {
               onPointerUp={stopDrawing}
               onPointerCancel={stopDrawing}
               onPointerLeave={handlePointerLeave}
-              className={`block max-h-[70vh] w-auto max-w-full touch-none bg-white ${
+              className={`block h-full w-full touch-none bg-transparent object-contain ${
                 tool === "fill" ? "cursor-pointer" : "cursor-none"
               }`}
-              style={{ height: "auto" }}
-              aria-label="Paint visualizer canvas"
-            />
-            <div
-              ref={brushCursorRef}
-              aria-hidden
-              className="pointer-events-none absolute top-0 left-0 rounded-full border-2 opacity-0"
-              style={{
-                width: brushSize,
-                height: brushSize,
-                borderColor: tool === "erase" ? "#ffffff" : color,
-                boxShadow: "0 0 0 1px rgba(15, 23, 42, 0.75)",
-                backgroundColor:
-                  tool === "erase" ? "rgba(255,255,255,0.18)" : `${color}4D`,
-              }}
+              aria-label={messages.visualizer.title}
             />
           </div>
-          {!hasImage ? (
-            <div className="flex items-center justify-center p-6">
-              <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-8 text-center shadow-sm">
-                <p className="text-base font-medium text-slate-800">
-                  Upload a room photo to start painting
-                </p>
-                <p className="mt-1 text-sm text-slate-500">
-                  Hover to outline a wall or floor, then Fill, Paint, or Erase.
-                </p>
+          <div
+            ref={brushCursorRef}
+            aria-hidden
+            className="pointer-events-none fixed top-0 left-0 z-30 rounded-full border-2 opacity-0"
+            style={{
+              width: brushSize,
+              height: brushSize,
+              borderColor: tool === "erase" ? "#ffffff" : color || "#236bc1",
+              boxShadow: "0 0 0 1px rgba(40, 40, 40, 0.75)",
+              backgroundColor:
+                tool === "erase"
+                  ? "rgba(255,255,255,0.18)"
+                  : color
+                    ? `${color}4D`
+                    : "transparent",
+            }}
+          />
+          {!hasImage && !initialImageSrc ? (
+            <div className="mx-auto min-h-0 w-full max-w-6xl flex-1 overflow-auto px-3 py-6 sm:px-6 sm:py-8">
+              <p className="text-lg font-semibold text-foreground">
+                {messages.visualizer.emptyTitle}
+              </p>
+              <p className="mt-1 text-sm text-muted">
+                {messages.visualizer.emptyHint}
+              </p>
+              <div className="mt-5">
+                <InspiredGallery
+                  locale={locale}
+                  messages={messages}
+                  compact
+                  showUpload
+                  colorId={preferredColorId}
+                  onUpload={openUploader}
+                />
               </div>
             </div>
           ) : null}
+          {!hasImage && initialImageSrc ? (
+            <p className="text-sm text-muted">
+              {messages.visualizer.photoLoaded}
+            </p>
+          ) : null}
           {detecting ? (
-            <div className="absolute inset-0 flex items-center justify-center bg-white/70">
-              <p className="rounded-full bg-[#282561] px-4 py-2 text-sm font-medium text-white">
-                AI processing...
+            <div className="absolute inset-0 flex items-center justify-center bg-background/70">
+              <p className="bg-indigo px-4 py-2 text-sm font-medium text-white">
+                {messages.visualizer.processing}
               </p>
             </div>
           ) : null}
         </div>
-      </section>
+
+          {hasImage ? (
+          <div className="absolute top-2 right-2 z-10 flex flex-col items-end gap-1 md:top-4 md:right-4">
+            <button
+              type="button"
+              onClick={() => setScenesOpen(true)}
+              className="bg-background px-2 py-1.5 text-[10px] font-semibold tracking-[0.14em] text-foreground uppercase shadow-sm md:px-4 md:py-2 md:text-xs"
+            >
+              {messages.visualizer.moreScenes}
+            </button>
+            <button
+              type="button"
+              onClick={openUploader}
+              className="bg-cyan px-2 py-1.5 text-[10px] font-semibold tracking-[0.14em] text-white uppercase shadow-sm md:px-4 md:py-2 md:text-xs"
+            >
+              {messages.visualizer.upload}
+            </button>
+          </div>
+        ) : null}
+
+        {scenesOpen ? (
+          <div className="absolute inset-0 z-20 overflow-auto bg-background p-5 sm:p-8">
+            <div className="mb-6 flex items-center justify-between gap-4">
+              <p className="text-sm font-semibold tracking-[0.14em] uppercase">
+                {messages.visualizer.moreScenes}
+              </p>
+              <button
+                type="button"
+                onClick={() => setScenesOpen(false)}
+                className="text-sm text-muted hover:text-foreground"
+              >
+                {messages.visualizer.closeScenes}
+              </button>
+            </div>
+            <InspiredGallery
+              locale={locale}
+              messages={messages}
+              compact
+              showUpload
+              colorId={preferredColorId}
+              onUpload={openUploader}
+            />
+          </div>
+        ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="border-t border-orange/40 bg-orange/10 px-4 py-2 text-sm text-orange"
+        >
+          {error}
+        </p>
+      ) : null}
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="sr-only"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) loadUploadedFile(file);
+        }}
+      />
+
+      <VisualizerPalette
+        locale={locale}
+        messages={messages}
+        color={color}
+        preferredColorId={preferredColorId}
+        onChange={setColor}
+        allowFallback={false}
+        onDownload={hasImage ? handleDownload : undefined}
+      />
     </div>
+  );
+}
+
+function FillIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path
+        d="M5 20h14M7 16 14.5 8.5a2.12 2.12 0 0 0 0-3L13 4l-8 8 2 4Z"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M16 14c1.5 0 3 1.2 3 2.7 0 1.8-3 3.3-3 3.3s-3-1.5-3-3.3c0-1.5 1.5-2.7 3-2.7Z"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function PaintIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path
+        d="M14.7 5.3 18.7 9.3 9 19H5v-4l9.7-9.7Z"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+      <path
+        d="m16.5 7.5 2.8-2.8a1.5 1.5 0 0 1 2.1 2.1L18.6 9.6"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function EraseIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path
+        d="m7 15 8.5-8.5a2 2 0 0 1 2.8 0l1.2 1.2a2 2 0 0 1 0 2.8L14 16M7 15 4.6 17.4a2 2 0 0 0 0 2.8l.2.2H10l4-4M7 15l7 1"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }

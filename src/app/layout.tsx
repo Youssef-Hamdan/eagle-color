@@ -1,31 +1,39 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Poppins } from "next/font/google";
 import "./globals.css";
+import { ScrollThemeController } from "@/components/ScrollThemeController";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const poppins = Poppins({
+  variable: "--font-poppins",
   subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
 });
 
 export const metadata: Metadata = {
-  title: "Paint Visualizer MVP",
+  title: {
+    default: "Eagle Color — Usine peinture",
+    template: "%s · Eagle Color",
+  },
   description:
-    "Upload a room photo and test canvas color blending with multiply and color composite modes.",
+    "Peintures et revêtements professionnels fabriqués en RDC. Visualisez vos couleurs et explorez nos gammes.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      lang="fr"
+      suppressHydrationWarning
+      className={`${poppins.variable} ${poppins.className} theme-white h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-slate-50 text-slate-900">
+      <body className="flex min-h-full flex-col bg-background text-foreground">
         {children}
+        <ScrollThemeController />
       </body>
     </html>
   );

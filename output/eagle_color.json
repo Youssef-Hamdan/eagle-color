@@ -1,0 +1,449 @@
+{
+  "scraped_at": "2026-08-29T07:59:09.663782+00:00",
+  "source": "https://eagle-color.com",
+  "company": {
+    "name": "EAGLE COLOR",
+    "tagline": "USINE PEINTURE",
+    "homepage_taglines": [
+      "Qualité supérieure pour un prix imbattable",
+      "Spécialiste de la peinture professionnelle",
+      "Résistant, Facile à appliquer, Finition lisse, Couverture."
+    ],
+    "about": [
+      {
+        "title": "Présentation",
+        "text": "Depuis sa création, \"EAGLE COLOR\" met l'accent sur la qualité de ses formulations, ainsi que sur l'écoute et la préservation de sa relation avec les professionnels. Nous privilégions avant tout des expériences humaines, basées sur le savoir-faire de tous nos collaborateurs et leur volonté de répondre au mieux aux attentes des clients. Nous possédons une connaissance approfondie du marché et une expertise métier, motivées principalement par le talent et la passion. Notre parcours, riche en couleurs, innovations et décors, continue d'évoluer aux côtés des professionnels qui nous permettent de progresser. Nos gammes de peintures et revêtements haut de gamme sont fabriquées au Congo RDC, en respectant des normes et des procédés rigoureux et certifiés, afin de maintenir en permanence un niveau de qualité optimal qui répond aux attentes des clients."
+      },
+      {
+        "title": "Mot du PDG",
+        "text": "Fière de son appartenance à la région Africaine, la société « EAGLE COLOR » compte aujourd’hui parmi les acteurs les plus importants dans le secteur des revêtements de construction. Elle a su à travers ses années d’expérience se faire une place importante au niveau national et international. Depuis sa création « EAGLE COLOR » a toujours mis en avant l’importance d’adapter ses ressources humaines, et technologiques aux changements que connaît l’environnement national et international dans lequel nous évoluons. Nous sommes restés fidèles à nos valeurs depuis la création de l’entreprise : le respect, l’intégrité, la créativité, la performance et la citoyenneté. Nos valeurs sont définies dans notre code de conduite. Elles nous guident dans tout ce que nous entreprenons, dans les réponses que nous apportons aux besoins de nos clients, dans le développement de nos collaborateurs et dans le rôle que nous avons à jouer au sein de nos communautés. Ainsi, nous nous sommes fixés comme principe essentiel d’offrir à nos clients des produits de renommée mondiale et des solutions qui répondent à leurs attentes."
+      },
+      {
+        "title": "Politique Qualité",
+        "text": "Notre approche de Qualité a pour principe l'amélioration perpétuelle. La poursuite de cette approche nous amène chaque jour et obligatoirement à prendre en compte les attentes de nos clients afin de garantir leur satisfaction. Nous mettons continuellement en place les efforts nécessaires pour améliorer nos produits et services, ainsi que pour offrir un environnement de travail approprié et sécurisé pour tous nos employés. En tant que Responsable Qualité de l'entreprise \" EAGLE COLOR \" , je suis particulièrement fier de pouvoir contribuer à relever nos défis enrichissants, avec une équipe expérimentée qui met son expertise au service de nos clients grâce à une offre variée et innovante, et une organisation dynamique basée sur l'éthique. L'entreprise \" EAGLE COLOR dotée d'un système de gestion de la qualité respectant les normes nationales et internationales, souhaite continuer son développement en collaboration avec ses employés et tous ses partenaires du secteur, afin de fournir un service de qualité visant à maintenir les niveaux de performance actuels et à s'adapter à toute évolution du contexte interne et externe."
+      }
+    ],
+    "contact": {
+      "address": "15ème Rue de poids lourds– Kingabwa -Commune LIMITE",
+      "phone": "+243 811 023 069",
+      "email": "info@eagle-color.com"
+    },
+    "hours": [
+      {
+        "days": "Lundi - Vendredi",
+        "hours": "09:00 am - 07:00 pm"
+      },
+      {
+        "days": "Samedi",
+        "hours": "09:00 am - 12:00 pm"
+      },
+      {
+        "days": "Dimanche",
+        "hours": "Fermé"
+      }
+    ]
+  },
+  "product_families": [
+    {
+      "categories": [
+        "Latex",
+        "Acrylic",
+        "Couche de base",
+        "Poly-bond",
+        "Water proof",
+        "Mastic"
+      ],
+      "url": "https://eagle-color.com/product1.html",
+      "image_url": "https://eagle-color.com/img/product-1.png"
+    },
+    {
+      "categories": [
+        "Mastic",
+        "Sable",
+        "ROLL"
+      ],
+      "url": "https://eagle-color.com/product2.html",
+      "image_url": "https://eagle-color.com/img/product-2.png"
+    },
+    {
+      "categories": [
+        "Latex"
+      ],
+      "url": "https://eagle-color.com/product3.html",
+      "image_url": "https://eagle-color.com/img/product-3.png"
+    },
+    {
+      "categories": [
+        "Mastic"
+      ],
+      "url": "https://eagle-color.com/product4.html",
+      "image_url": "https://eagle-color.com/img/product-4.png"
+    },
+    {
+      "categories": [
+        "Mastic"
+      ],
+      "url": "https://eagle-color.com/product5.html",
+      "image_url": "https://eagle-color.com/img/product-5.png"
+    },
+    {
+      "categories": [
+        "Latex"
+      ],
+      "url": "https://eagle-color.com/product6.html",
+      "image_url": "https://eagle-color.com/img/product-6.png"
+    },
+    {
+      "categories": [
+        "Email",
+        "Undercoat",
+        "Epoxy"
+      ],
+      "url": "https://eagle-color.com/product7.html",
+      "image_url": "https://eagle-color.com/img/product-7.png"
+    },
+    {
+      "categories": [
+        "Email"
+      ],
+      "url": "https://eagle-color.com/product8.html",
+      "image_url": "https://eagle-color.com/img/product-8.png"
+    },
+    {
+      "categories": [
+        "Antirouille ( gris et super gris)"
+      ],
+      "url": "https://eagle-color.com/product9.html",
+      "image_url": "https://eagle-color.com/img/product-9.png"
+    },
+    {
+      "categories": [
+        "Antirouille"
+      ],
+      "url": "https://eagle-color.com/product10.html",
+      "image_url": "https://eagle-color.com/img/product-10.png"
+    },
+    {
+      "categories": [
+        "Eagle pro",
+        "Kincolle"
+      ],
+      "url": "https://eagle-color.com/product11.html",
+      "image_url": "https://eagle-color.com/img/product-11.png"
+    }
+  ],
+  "products": [
+    {
+      "name": "Latex eagle",
+      "category": "Latex",
+      "family": "Premier Produit",
+      "family_categories": [
+        "Latex",
+        "Acrylic",
+        "Couche de base",
+        "Poly-bond",
+        "Water proof",
+        "Mastic"
+      ],
+      "description": "Peinture au latex acrylique, diluable à l'eau, facile à appliquer, séchage rapide. Présente une bonne résistance à l'alcalinité et à l'humidité. Sa composition anti-fongique offre une plus grande durabilité. Produits ininflammables à faible toxicité qui ne nuisent pas à l'environnement. Latex EAGLE offre un large spectre de couleurs pour les peintures intérieures et extérieures.",
+      "page_url": "https://eagle-color.com/product1.html",
+      "image_url": "https://eagle-color.com/img/product-1.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/1/LatexEagle1.1.zip"
+    },
+    {
+      "name": "ACRYLIC (MAT,SEMI BRILLIANT,BRILLIANT) eagle",
+      "category": "Acrylic",
+      "family": "Premier Produit",
+      "family_categories": [
+        "Latex",
+        "Acrylic",
+        "Couche de base",
+        "Poly-bond",
+        "Water proof",
+        "Mastic"
+      ],
+      "description": "Peinture au latex acrylique, diluable à l'eau facile à appliquer, séchage rapide, excellente imperméabilité Puissance et minimum Saupoudrage résistance à l'alcalinité, aux intempéries et à l'air marin. Sa composition antifongique présente une plus grande durabilité. Produits ininflammables à faible toxicité qui ne nuisent pas l'environnement.",
+      "page_url": "https://eagle-color.com/product1.html",
+      "image_url": "https://eagle-color.com/img/product-1.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/1/FicheTechnique-ACRYLIC1.2.pdf"
+    },
+    {
+      "name": "Couche de base blanc et transparant eagle",
+      "category": "Couche de base",
+      "family": "Premier Produit",
+      "family_categories": [
+        "Latex",
+        "Acrylic",
+        "Couche de base",
+        "Poly-bond",
+        "Water proof",
+        "Mastic"
+      ],
+      "description": "Couche de base blanc, dilatable à l'eau, facile à appliquer, séchage rapide, bonne couverture, bonne adhérence aux différents types de surfaces. Sa composition anti-fongique offre une bonne durabilité. Produits ininflammables à faible toxicité, cette dose pas nuire à l'environnement.",
+      "page_url": "https://eagle-color.com/product1.html",
+      "image_url": "https://eagle-color.com/img/product-1.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/1/CoucheDeBase1.3.zip"
+    },
+    {
+      "name": "POLYBOND",
+      "category": "Poly-bond",
+      "family": "Premier Produit",
+      "family_categories": [
+        "Latex",
+        "Acrylic",
+        "Couche de base",
+        "Poly-bond",
+        "Water proof",
+        "Mastic"
+      ],
+      "description": "Peinture extérieure à l'eau A base d'émulsion acrylique modifiée, elle possède une couche transparente et une qualité supérieure. Idéale pour améliorer la brillance et la durabilité des produits d'émulsion extérieurs et intérieurs. Spécialement conçue pour résister aux conditions climatiques équatoriales et fournir une finition brillante durable avec une faible accumulation de saleté. Agit comme une barrière contre l'humidité. Idéal comme couche protectrice sur les peintures à émulsion, les techniques de peinture et les systèmes de peinture texturée.",
+      "page_url": "https://eagle-color.com/product1.html",
+      "image_url": "https://eagle-color.com/img/product-1.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/1/FicheTechnique-POLYBOND1.4.pdf"
+    },
+    {
+      "name": "Enduit acrylique pour toiture",
+      "category": "Water proof",
+      "family": "Premier Produit",
+      "family_categories": [
+        "Latex",
+        "Acrylic",
+        "Couche de base",
+        "Poly-bond",
+        "Water proof",
+        "Mastic"
+      ],
+      "description": "L'ENDUIT ACRYLIQUE POUR TOIT est une émulsion acrylique destinée principalement à l'imperméabilisation des toitures et à l'étanchéité générale. Facile à manipuler, grande élasticité, permet au matériau de s'allonger et de rester intact sur la surface en béton du bâtiment en cas de fissures dues aux vibrations ou à la température. Bonne adhérence à la plupart des types de surfaces, bonne résistance aux UV et aux intempéries, bonne résistance à l'eau et à l'humidité. Pontage des fissures. Excellente résistance aux taches.",
+      "page_url": "https://eagle-color.com/product1.html",
+      "image_url": "https://eagle-color.com/img/product-1.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/1/FicheTechnique-WATERPROOF1.5.pdf"
+    },
+    {
+      "name": "MASTIC eagle",
+      "category": "Mastic",
+      "family": "Premier Produit",
+      "family_categories": [
+        "Latex",
+        "Acrylic",
+        "Couche de base",
+        "Poly-bond",
+        "Water proof",
+        "Mastic"
+      ],
+      "description": "Mastic acrylique, prêt à l'emploi, facile à appliquer, séchage rapide, haut pouvoir garnissant et résistance à l'alcalinité. Aucune odeur, bonne adhérence aux différents types de surfaces. Sa composition anti-fongique offre une bonne durabilité. Produits ininflammables à faible toxicité qui ne nuisent pas à l'environnement",
+      "page_url": "https://eagle-color.com/product1.html",
+      "image_url": "https://eagle-color.com/img/product-1.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/1/FicheTechnique-MASTIC1.6.pdf"
+    },
+    {
+      "name": "Mastic",
+      "category": "Mastic",
+      "family": "Deuxième produit",
+      "family_categories": [
+        "Mastic",
+        "Sable",
+        "ROLL"
+      ],
+      "description": "",
+      "page_url": "https://eagle-color.com/product2.html",
+      "image_url": "https://eagle-color.com/img/product-2.png",
+      "technical_sheet_url": ""
+    },
+    {
+      "name": "SABLE eagle",
+      "category": "Sable",
+      "family": "Deuxième produit",
+      "family_categories": [
+        "Mastic",
+        "Sable",
+        "ROLL"
+      ],
+      "description": "Enduit acrylique texturisable, diluable à l'eau, facile à appliquer, à séchage rapide, haut pouvoir garnissant et résistant aux Alcalinité, Pas d'odeurs, bonne adhérence aux différents types de surfaces. Sa composition anti-fongique offre une bonne durabilité. Produits ininflammables à faible toxicité qui ne nuisent pas à l'environnement",
+      "page_url": "https://eagle-color.com/product2.html",
+      "image_url": "https://eagle-color.com/img/product-2.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/2/FicheTechnique-SABLE2.1.pdf"
+    },
+    {
+      "name": "ROLL",
+      "category": "ROLL",
+      "family": "Deuxième produit",
+      "family_categories": [
+        "Mastic",
+        "Sable",
+        "ROLL"
+      ],
+      "description": "Pour Revêtement texturisable Styrène Acrylique, diluable à l'eau, facile à appliquer, séchage rapide, haut pouvoir liant et résistance Sa composition anti-fongique lui confère une bonne durabilité. Produits ininflammables à faible toxicité qui ne nuisent pas à l’environnement.",
+      "page_url": "https://eagle-color.com/product2.html",
+      "image_url": "https://eagle-color.com/img/product-2.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/2/FicheTechnique-ROLL2.2.pdf"
+    },
+    {
+      "name": "LATEX BLANC INTERIEUR AFRICA",
+      "category": "Latex",
+      "family": "Troisième Produit",
+      "family_categories": [
+        "Latex"
+      ],
+      "description": "Peinture au latex acrylique diluable à l'eau, facile à appliquer avec un séchage rapide. C’est un produit ininflammable à faible toxicité qui ne nuisent pas à l'environnement. Un produit de bonne qualité avec un prix économique .",
+      "page_url": "https://eagle-color.com/product3.html",
+      "image_url": "https://eagle-color.com/img/product-3.png",
+      "technical_sheet_url": ""
+    },
+    {
+      "name": "MASTIC INTERIEUR AFRICA",
+      "category": "Mastic",
+      "family": "Quatrième Produit",
+      "family_categories": [
+        "Mastic"
+      ],
+      "description": "Mastic acrylique, prêt à l'emploi, facile à appliquer, séchage rapide. Produits ininflammables à faible toxicité qui ne nuisent pas à l'environnement. Un produit de bonne qualité avec un prix économique .",
+      "page_url": "https://eagle-color.com/product4.html",
+      "image_url": "https://eagle-color.com/img/product-4.png",
+      "technical_sheet_url": ""
+    },
+    {
+      "name": "MASTIC INTERIEUR KINPAINT",
+      "category": "Mastic",
+      "family": "Cinquième Produit",
+      "family_categories": [
+        "Mastic"
+      ],
+      "description": "Mastic acrylique, prêt à l'emploi, facile à appliquer, séchage rapide. Produits ininflammables à faible toxicité qui ne nuisent pas à l'environnement. Un produit de bonne qualité avec un prix économique .",
+      "page_url": "https://eagle-color.com/product5.html",
+      "image_url": "https://eagle-color.com/img/product-5.png",
+      "technical_sheet_url": ""
+    },
+    {
+      "name": "LATEX BLANC INTERIEUR KINPAINT",
+      "category": "Latex",
+      "family": "Sixième Produit",
+      "family_categories": [
+        "Latex"
+      ],
+      "description": "Peinture au latex acrylique diluable à l'eau, facile à appliquer avec un séchage rapide. C’est un produit ininflammable à faible toxicité qui ne nuisent pas à l'environnement. Un produit de bonne qualité avec un prix économique .",
+      "page_url": "https://eagle-color.com/product6.html",
+      "image_url": "https://eagle-color.com/img/product-6.png",
+      "technical_sheet_url": ""
+    },
+    {
+      "name": "ÉMAIL SYNTHÉTIQUE BRILLANT EAGLE",
+      "category": "Email",
+      "family": "Septième produit",
+      "family_categories": [
+        "Email",
+        "Undercoat",
+        "Epoxy"
+      ],
+      "description": "Émail synthétique à usage général, à base de résine alkyde, pour peintures architecturales et décoratives pour bois, maçonnerie, acier et autres surfaces. Il sèche pour donner un film très brillant, résistant aux fissures et aux abrasions. Il a une bonne résistance aux intempéries et lavabilité. Email EAGLE offre un large spectre de couleurs pour les peintures intérieures et extérieures.",
+      "page_url": "https://eagle-color.com/product7.html",
+      "image_url": "https://eagle-color.com/img/product-7.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/7/FicheTechnique-EMAILeagle7.1.pdf"
+    },
+    {
+      "name": "UNDERCOAT",
+      "category": "Undercoat",
+      "family": "Septième produit",
+      "family_categories": [
+        "Email",
+        "Undercoat",
+        "Epoxy"
+      ],
+      "description": "Sous-couche très opaque et très solide à base de résine alkyde modifiée à base de résine alkyde modifiée qui dissimule efficacement le substrat et confère une bonne structure de film à l'ensemble du système de revêtement. Utilisation recommandée : Utilisation recommandée pour les applications intérieures et extérieures sur le béton, le ciment, l'amiante et la brique. Lorsqu'une surface lisse est au-dessus de la couche de mastic et sous la couche de finition à l'alkyde.",
+      "page_url": "https://eagle-color.com/product7.html",
+      "image_url": "https://eagle-color.com/img/product-7.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/7/FicheTechnique-UNDERCOAT7.2.pdf"
+    },
+    {
+      "name": "ÉMAIL BLANC AFRICA",
+      "category": "Email",
+      "family": "Huitième Produit",
+      "family_categories": [
+        "Email"
+      ],
+      "description": "Émail synthétique économique à usage général, pour peintures architecturales et décoratives pour bois, maçonnerie, acier et autres surfaces. Il a une bonne résistance aux intempéries et lavabilité.",
+      "page_url": "https://eagle-color.com/product8.html",
+      "image_url": "https://eagle-color.com/img/product-8.png",
+      "technical_sheet_url": ""
+    },
+    {
+      "name": "ZINC PRIMER (ANTIROUILLE GRIS)",
+      "category": "Antirouille ( gris et super gris)",
+      "family": "Neuvième Produit",
+      "family_categories": [
+        "Antirouille ( gris et super gris)"
+      ],
+      "description": "Un antirouille de haute qualité, anti-corrosif, à base de Phosphate de Zinc (pigment inhibiteur de rouille) pour exposition atmosphérique. Recommandé comme apprêt pour les applications extérieures et intérieures dans une large gamme de structures industrielles sur les ouvrages en acier, tels que les entrepôts, les structures en acier, les portes et les systèmes de lutte contre l'incendie",
+      "page_url": "https://eagle-color.com/product9.html",
+      "image_url": "https://eagle-color.com/img/product-9.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/9/FicheTechnique-antirouilleGRIS9.1.pdf"
+    },
+    {
+      "name": "Antirouille",
+      "category": "Antirouille",
+      "family": "Dixième Produit",
+      "family_categories": [
+        "Antirouille"
+      ],
+      "description": "A base d'alkyde à usage général chargé de pigments non toxiques et anticorrosifs pour la protection des surfaces en acier contre les environnements modérément corrosifs. Le produit offre un bon nivellement et une bonne couverture avec une excellente adhérence sur les substrats préparés pour les outils électriques. C'est un apprêt anticorrosion économique pour les applications générales. Excellente adhérence, bonne couverture et pouvoir couvrant, pigments non toxiques, propriété anticorrosion sur les surfaces en acier, cache les imperfections de surface mineures.",
+      "page_url": "https://eagle-color.com/product10.html",
+      "image_url": "https://eagle-color.com/img/product-10.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/10/FicheTechnique-antirouillerouge10.1.pdf"
+    },
+    {
+      "name": "Colle à carrelage à base de ciment classe C1 EAGLE Bonne maniabilité - Antidérapant, temps ouvert prolongé - Bonne résistance à l'humidité",
+      "category": "Eagle pro",
+      "family": "Onzième Produit",
+      "family_categories": [
+        "Eagle pro",
+        "Kincolle"
+      ],
+      "description": "Colle à base de ciment, classée C1 selon la norme UNE-EN 12004. Adhésif avec une force de liaison élevée garantie et une excellente résistance à l'humidité comme grâce à la qualité de ses liants hydrauliques. La technologie utilisée dans l'adhésif Eagle confère au produit de bonnes caractéristiques rhéologiques, ainsi qu'un glissement réduit, grâce aux copolymères incorporés dans le mélange.",
+      "page_url": "https://eagle-color.com/product11.html",
+      "image_url": "https://eagle-color.com/img/product-11.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/11/FicheTechnique-CIMENTCOLLEeagle11.1.pdf"
+    },
+    {
+      "name": "Kincolle",
+      "category": "Kincolle",
+      "family": "Onzième Produit",
+      "family_categories": [
+        "Eagle pro",
+        "Kincolle"
+      ],
+      "description": "",
+      "page_url": "https://eagle-color.com/product11.html",
+      "image_url": "https://eagle-color.com/img/product-11.png",
+      "technical_sheet_url": ""
+    },
+    {
+      "name": "EPOXY FLOORING 1000 MIC eagle",
+      "category": "Flooring",
+      "family": "Epoxy",
+      "family_categories": [],
+      "description": "Le revêtement de sol 1000 est conçu pour être utilisé dans une large gamme d'environnements industriels où une solution durable doit être trouvée pour la protection de l'environnement et aux problèmes d'entretien de sol. Il fournit une surface de sol dense, imperméable, colorée et résistante aux produits chimiques, hygiénique et facile à nettoyer.",
+      "page_url": "https://eagle-color.com/product7-1.html",
+      "image_url": "https://eagle-color.com/img/product-7.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/7/FicheTechnique-EPOXYFLOORING7.2.pdf"
+    },
+    {
+      "name": "ÉPOXY PRIMAIRE PHOSPHATE DE ZINC À 2 COMPOSANTS eagle",
+      "category": "Steel Finish",
+      "family": "Epoxy",
+      "family_categories": [],
+      "description": "Époxy Primaire à deux composants, à durcissement polyamide à haut pouvoir garnissant avec pigment de phosphate de zinc.",
+      "page_url": "https://eagle-color.com/product7-1.html",
+      "image_url": "https://eagle-color.com/img/product-7.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/7/FicheTechnique-STEELFINISH7.2.pdf"
+    },
+    {
+      "name": "ÉPOXY PRIMAIRE PHOSPHATE DE ZINC À 2 COMPOSANTS EAGLE",
+      "category": "Steel Primer",
+      "family": "Epoxy",
+      "family_categories": [],
+      "description": "Époxy Primaire à deux composants, à durcissement polyamide à haut pouvoir garnissant avec pigment de phosphate de zinc.",
+      "page_url": "https://eagle-color.com/product7-1.html",
+      "image_url": "https://eagle-color.com/img/product-7.png",
+      "technical_sheet_url": "https://eagle-color.com/Downloads/7/FicheTechnique-STEELPRIMER7.2.pdf"
+    }
+  ]
+}
